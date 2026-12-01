@@ -1,3 +1,4 @@
+import { getSavedMeetingNotes } from 'src/api/meetingNotesRead'
 import { PROFILE_CHANGED_EVENT } from 'src/utils/profileScope'
 import { NameCorrection, SpellingBatch, spellingProposal } from 'src/utils/nameCorrections'
 import { useEffect, useRef, useState } from 'react'
@@ -13,6 +14,7 @@ type BatchReview = Pick<SpellingBatch,'candidates'|'selected'|'total'|'remaining
 const batchReview = ({candidates,selected,total,remaining,offset}:SpellingBatch):BatchReview => ({candidates,selected,total,remaining,offset})
 type Draft = { accountScope:string; threadId:number; request:string; base:string; revision:string; editor:string; context:string; proposal?:NotesProposal; receipt?:UndoReceipt; spellings?:string; spellingBatch?:BatchReview; undoStack?:UndoReceipt[]; remaining?:number }
 type Options = { accountScope:string; threadId:number; completed:boolean; notes:string; context:string; queue:(p:LLMParams)=>void; flush:()=>Promise<void>; saved:(notes:string)=>void; spellings?:()=>string }
+const inlineRequest = 'Correct name spelling'
 const key = (id:number,scope:string) => `meeting-notes-edit:${encodeURIComponent(scope)}:${id}`
 function load(id:number,scope:string):Draft|undefined {
   try {
@@ -37,6 +39,7 @@ function load(id:number,scope:string):Draft|undefined {
 
 export function useNotesEditReview(options:Options) {
   const live=useRef(options); live.current=options
+  const inlinePending=useRef(false)
   const generation=useRef(0), controller=useRef<AbortController>()
   const [draft,setDraft]=useState<Draft|undefined>(()=>load(options.threadId,options.accountScope))
   const draftRef=useRef(draft);draftRef.current=draft
@@ -54,7 +57,7 @@ export function useNotesEditReview(options:Options) {
   },[options.threadId,options.accountScope])
   const request=async(text:string):Promise<boolean>=>{
     if(!isNotesEditRequest(text)) return false
-    if(busy) {setError('Finish or discard the current proposal first.');return true}
+    if(busy || inlinePending.current) {setError('Finish or discard the current proposal first.');return true}
     if(options.accountScope==='' || !options.completed){setError('Finish the meeting before editing saved notes with chat.');return true}
     const start=live.current, token=++generation.current
     const current=()=>generation.current===token && live.current.threadId===start.threadId && live.current.accountScope===start.accountScope
@@ -87,7 +90,7 @@ export function useNotesEditReview(options:Options) {
     return true
   }
   const prepareSpellings=async(corrections:NameCorrection[]):Promise<void>=>{
-    if(busy || live.current.accountScope==='' || !live.current.completed) {setError('Finish the meeting and current proposal before reviewing spellings.');return}
+    if(busy || inlinePending.current || live.current.accountScope==='' || !live.current.completed) {setError('Finish the meeting and current proposal before reviewing spellings.');return}
     const start=live.current,token=++generation.current
     const current=()=>generation.current===token && live.current.threadId===start.threadId && live.current.accountScope===start.accountScope && live.current.context===start.context
     setBusy(true);setError('')
@@ -109,7 +112,7 @@ export function useNotesEditReview(options:Options) {
     finally{if(generation.current===token && live.current.threadId===start.threadId && live.current.accountScope===start.accountScope)setBusy(false)}
   }
   const save=async(undo=false)=>{
-    if(!visible || busy)return
+    if(!visible || busy || inlinePending.current)return
     const d=visible,id=d.threadId,token=++generation.current
     const current=()=>generation.current===token && live.current.threadId===id && live.current.accountScope===d.accountScope
     setBusy(true);setError('')
@@ -133,6 +136,53 @@ export function useNotesEditReview(options:Options) {
       }
     }catch(e){if(current())setError(e instanceof Error?e.message:'Notes save failed.')}
     finally{if(current())setBusy(false)}
+  }
+  // Inline edits share the saved revision/undo protocol, never the unchecked autosave path.
+  const applyInline = async (expected: string, nextNotes: string, verify: () => boolean, owner: { email: string; uuid: string }) => {
+    const start = live.current
+    if (busy || inlinePending.current || visible?.proposal || !start.completed || !start.accountScope || owner.uuid !== start.accountScope || !owner.email || !verify() || start.notes !== expected)
+      throw new Error('Finish the current edit or reopen the correction.')
+    inlinePending.current = true
+    const token = ++generation.current
+    const current = () => generation.current === token && live.current.threadId === start.threadId &&
+      live.current.accountScope === start.accountScope && live.current.notes === expected && verify()
+    setBusy(true); setError('')
+    let committed = false
+    try {
+      await start.flush()
+      const result = await serializeNotesWrite(start.threadId, async () => {
+        if (!current()) throw new Error('Meeting notes or account changed. Nothing was overwritten.')
+        const body = await getSavedMeetingNotes(start.threadId, owner)
+        const snapshot = body.data
+        if (body.success !== true || snapshot?.exists !== true || snapshot.thread_id !== start.threadId ||
+           typeof snapshot.notes !== 'string' || typeof snapshot.revision !== 'string' || !snapshot.revision ||
+           normalizeMeetingNotesMarkdown(snapshot.notes) !== expected || !current())
+          throw new Error('Saved notes changed or could not be read. Reopen the correction.')
+        const response = await fetch(KN_API_NOTES + '/revise', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ thread_id: start.threadId, expected_revision: snapshot.revision, notes: nextNotes,
+            source: { request: inlineRequest, base_revision: snapshot.revision, context: '' } }),
+        })
+        const saved = await response.json()
+        const data = saved.data
+        if (!response.ok || saved.success !== true || data?.thread_id !== start.threadId ||
+            typeof data?.revision !== 'string' || !data.revision || typeof data.revision_id !== 'string' ||
+            !data.revision_id || typeof data.notes !== 'string' || normalizeMeetingNotesMarkdown(data.notes) !== normalizeMeetingNotesMarkdown(nextNotes))
+          throw new Error('Could not confirm the saved correction. Reopen notes before retrying.')
+        return data as Receipt
+      })
+      if (!current()) throw new Error('A newer view or edit was preserved. Reopen notes to verify the saved correction.')
+      const receipt = { thread_id: result.thread_id, revision_id: result.revision_id, revision: result.revision }
+      const next: Draft = { accountScope: start.accountScope, threadId: start.threadId, request: inlineRequest,
+        base: result.notes, revision: result.revision, editor: normalizeMeetingNotesMarkdown(result.notes),
+        context: live.current.context, receipt, undoStack: [receipt] }
+      live.current.saved(result.notes)
+      committed = true
+      try { persist(next, start.threadId) } catch { setError('Correction saved, but Undo is unavailable.') }
+    } finally {
+      inlinePending.current = false
+      if (committed || generation.current === token) setBusy(false)
+    }
   }
   const selectSpelling=(index:number,checked:boolean)=>{
     if(!visible?.spellingBatch || !visible.spellings || busy)return
@@ -172,5 +222,8 @@ export function useNotesEditReview(options:Options) {
     {visible.receipt && <button disabled={busy} onClick={()=>save(true)}>Undo notes edit</button>}
     <button disabled={busy} onClick={()=>{generation.current++;persist(undefined)}}>Dismiss</button></>}
   </section>
-  return {request,review,prepareSpellings}
+  const inlineUndo = visible?.request === inlineRequest && !!visible.receipt
+  return {request,review,prepareSpellings,applyInline,inlineUndo, inlineBusy:busy,
+    inlineError: visible?.request === inlineRequest ? error : '', undoInline: () => { if (inlineUndo) void save(true) } }
+
 }

@@ -12,6 +12,7 @@ import { getSavedMeetingNotes } from 'src/api/meetingNotesRead'
 import { readCorrections } from 'src/utils/nameCorrections'
 import { KNLocalStorage } from 'src/utils/KNLocalStorage'
 import { NameSpellingReview } from './NameSpellingReview'
+import InlineSpellingNotes from './InlineSpellingNotes'
 import { oneToOneParticipantName } from 'src/utils/oneToOneParticipant'
 import NotesGenerationRetry from './NotesGenerationRetry'
 import SavedAudioRecovery from './SavedAudioRecovery'
@@ -2447,7 +2448,17 @@ Be direct, specific, and concise. No filler text.`
         ) : (
           <div>
           <NameSpellingReview key={`${thread.id}:${userEmail || ''}`} editor={null} text={notesMarkdown} accountEmail={userEmail || ''} onPreview={() => { expandMeetingChat(); dispatchMeetingChatLifecycle({ type: 'open' }); void notesEdit.prepareSpellings(readCorrections(activeSpellingUser)) }} />
-          <MarkdownDisplay
+          <InlineSpellingNotes
+            key={`${thread.id}:${userEmail || ''}`}
+            accountEmail={userEmail || ''}
+            accountUuid={activeSpellingUser}
+            names={meeting?.participants?.map(person => person.name || '').filter(Boolean) || []}
+            enabled={!!wasRecorded && !recordingHandlers.isRecording(thread.id) && !isSynthesizing()}
+            saving={notesEdit.inlineBusy}
+            canUndo={notesEdit.inlineUndo}
+            undoError={notesEdit.inlineError}
+            onUndo={notesEdit.undoInline}
+            onApply={notesEdit.applyInline}
             markdown={notesMarkdown}
             className="notetaker-note__document notetaker-note__document--display"
             isTaskActionable={isMyActionItem}
