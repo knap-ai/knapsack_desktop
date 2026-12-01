@@ -95,3 +95,28 @@ test('benchmark URL config refuses credential-bearing and non-public-shaped addr
   assert.doesNotMatch(aggregation.slice(0, aggregation.indexOf('  const addBenchmarkUrl =')), /benchmarkUrls|benchmarkByProject/)
   assert.match(dev, /PROFILE_CHANGED_EVENT, clear/)
 })
+
+test('goals show only open runs with explicit key-result links', () => {
+  const start = ui.indexOf('    const terminal = new Set')
+  const end = ui.indexOf('  }, [feedGoals, loopRuns])', start)
+  const body = ui.slice(start, end).replace('(title): title is string =>', '(title) =>')
+  const rows = new Function('feedGoals', 'loopRuns', body)(
+    [
+      { goal: { id: 'active', status: 'active', keyResults: [{ id: 'key', title: 'Sales target' }], loopLinks: [
+        { loopId: 'linked', keyResultId: 'key' },
+        { loopId: 'linked', keyResultId: 'key' },
+        { loopId: 'unlinked', keyResultId: 'removed-key' },
+      ] } },
+      { goal: { id: 'paused', status: 'paused', keyResults: [{ id: 'key', title: 'Paused' }], loopLinks: [{ loopId: 'linked', keyResultId: 'key' }] } },
+    ],
+    [
+      { id: 'old', loopId: 'linked', status: 'queued', updatedAt: 1 },
+      { id: 'new', loopId: 'linked', status: 'blocked', updatedAt: 2 },
+      { id: 'done', loopId: 'linked', status: 'completed', updatedAt: 3 },
+      { id: 'wrong', loopId: 'unlinked', status: 'queued', updatedAt: 4 },
+    ],
+  )
+  assert.deepEqual(rows.map(({ goal, rows }) => [goal.id, rows.map(({ run, linkedResults }) => [run.id, linkedResults])]), [
+    ['active', [['new', ['Sales target']], ['old', ['Sales target']]]],
+  ])
+})
