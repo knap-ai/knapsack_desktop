@@ -481,6 +481,17 @@ const GBrainView: React.FC<{
     [loopRuns],
   )
 
+  useEffect(() => {
+    if (view !== 'loops' || !brainRoot) return
+    let disposed = false
+    const profileRevision = getProfileRevision()
+    setFeedGoals([])
+    void listGoals(brainRoot).then(rows => {
+      if (!disposed && profileRevision === getProfileRevision()) setFeedGoals(rows)
+    }).catch(() => undefined)
+    return () => { disposed = true }
+  }, [brainRoot, view])
+
   const goalLoopFeed = useMemo(() => {
     const terminal = new Set(['completed', 'cancelled', 'expired', 'failed'])
     return feedGoals
@@ -546,7 +557,7 @@ const GBrainView: React.FC<{
     setBrainRoot(root)
     setLoops(loopDefinitions)
     setLoopRuns(runs)
-    const [meetingCandidates, emailCandidates, goals] = await Promise.all([
+    const [meetingCandidates, emailCandidates] = await Promise.all([
       Promise.all(
         (activityResult as FeedItem[])
           .map(meetingCandidateFromFeedItem)
@@ -555,10 +566,8 @@ const GBrainView: React.FC<{
           .map(candidate => observeLoopCandidate(candidate, root).catch(() => candidate)),
       ),
       discoverEmailLoopCandidates(50, root).catch(() => []),
-      root ? listGoals(root).catch(() => []) : Promise.resolve([]),
     ])
     if (!isCurrent()) return
-    setFeedGoals(goals)
     const candidateMap = new Map(
       [...candidates, ...meetingCandidates, ...emailCandidates].map(candidate => [
         candidate.id,
