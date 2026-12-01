@@ -1,0 +1,97 @@
+const assert = require('node:assert/strict')
+const vm = require('node:vm')
+const { readFileSync } = require('node:fs')
+const { resolve } = require('node:path')
+const { test } = require('node:test')
+
+const root = resolve(__dirname, '../src/components/organisms')
+const ui = readFileSync(resolve(root, 'GBrainView/index.tsx'), 'utf8')
+const dev = readFileSync(resolve(root, 'DeveloperModePanel/BusinessContextReader.tsx'), 'utf8')
+const urlHelper = readFileSync(resolve(root, 'DeveloperModePanel/benchmarkUrls.ts'), 'utf8')
+const handler = ui.slice(ui.indexOf('    async (candidate: LoopCandidate) => {'), ui.indexOf('    [brainRoot, loops, replaceRun],'))
+  .trim().replace('(candidate: LoopCandidate)', '(candidate)').replace(': LoopRun | undefined', '').replace('(reason: unknown)', '(reason)').replace(/,\s*$/, '')
+const normalizeUrl = vm.runInNewContext(urlHelper.replaceAll('export ', '').replace('input: string): string | null', 'input)') + '\nnormalizeBenchmarkUrl', { URL })
+
+function fixture(onRequest) {
+  const log = []
+  let revision = 0
+  const lock = { current: null }
+  const first = { id: 'one', loopId: 'starter-inbox-response', title: 'stale subject', context: 'stale source' }
+  const second = { ...first, id: 'two', context: 'other account' }
+  const prepare = vm.runInNewContext(handler, {
+    AbortController,
+    crypto: { randomUUID: () => 'abcdef-123456' },
+    getProfileRevision: () => revision,
+    preparationLock: lock,
+    STARTER_LOOPS: [{ id: first.loopId }],
+    setPreparingCandidateId: id => log.push(['candidate', id]),
+    setProcessingRunId: () => {},
+    setError: () => {},
+    brainRoot: 'test-root',
+    loops: [],
+    saveLoopDefinition: async definition => definition,
+    setLoops: () => {},
+    decideLoopCandidate: async id => {
+      log.push(['decision', id])
+      return { ...first, title: 'verified subject', context: 'verified source only', accountIdentity: 'owner@example.test' }
+    },
+    setLoopCandidates: () => {},
+    startLoopRun: async (loopId, runId, payload) => {
+      log.push(['run', payload.candidateId])
+      return { id: runId }
+    },
+    replaceRun: () => {},
+    transitionLoopRun: async (id, status) => {
+      log.push(['transition', status])
+      return { id, status }
+    },
+    KN_SERVER_HOST: 'local-test',
+    fetch: async (_, args) => {
+      log.push(['request', JSON.parse(args.body).text])
+      if (onRequest) await onRequest()
+      return { ok: true, json: async () => ({ ok: true, reply: 'a draft only' }) }
+    },
+    setPreparedArtifact: async id => {
+      log.push(['artifact'])
+      return { id }
+    },
+    errorMessage: e => String(e),
+  })
+  return { log, prepare, first, second, switchProfile: () => { revision++; lock.current?.abort() } }
+}
+
+test('only selected candidate acquires preparation, and the accepted source is sent to the existing draft route', async () => {
+  const f = fixture()
+  await Promise.all([f.prepare(f.first), f.prepare(f.second)])
+  assert.deepEqual(f.log.filter(entry => entry[0] === 'decision'), [['decision', 'one']])
+  assert.deepEqual(f.log.filter(entry => entry[0] === 'candidate'), [['candidate', 'one'], ['candidate', null]])
+  assert.match(f.log.find(entry => entry[0] === 'request')[1], /verified source only/)
+  assert.doesNotMatch(f.log.find(entry => entry[0] === 'request')[1], /stale source|other account/)
+  assert.deepEqual(f.log.filter(entry => entry[0] === 'artifact'), [['artifact']])
+  assert.ok(f.log.some(entry => entry[1] === 'waiting_for_approval'))
+})
+
+test('profile switch during draft prevents old-profile result from writing an artifact', async () => {
+  let duringFetch
+  let release
+  const received = new Promise(r => { duringFetch = r })
+  const response = new Promise(r => { release = r })
+  const f = fixture(() => { duringFetch(); return response })
+  const pending = f.prepare(f.first)
+  await received
+  f.switchProfile()
+  release()
+  await pending
+  assert.equal(f.log.some(entry => entry[0] === 'artifact'), false)
+  assert.equal(f.log.some(entry => entry[1] === 'waiting_for_approval'), false)
+})
+
+test('benchmark URL config refuses credential-bearing and non-public-shaped addresses', () => {
+  for (const value of ['http://example.com', 'https://token@example.com', 'https://example.com/?', 'https://example.com/#', 'https://127.0.0.1', 'https://localhost', 'https://x.internal', 'https://app.example.com:8443']) {
+    assert.equal(normalizeUrl(value), null, value)
+  }
+  assert.equal(normalizeUrl(' HTTPS://APP.EXAMPLE.COM/a '), 'https://app.example.com/a')
+  const aggregation = dev.slice(dev.indexOf('  const handleGatherContext ='), dev.indexOf('  const contextItemCount ='))
+  assert.doesNotMatch(aggregation.slice(0, aggregation.indexOf('  const addBenchmarkUrl =')), /benchmarkUrls|benchmarkByProject/)
+  assert.match(dev, /PROFILE_CHANGED_EVENT, clear/)
+})
