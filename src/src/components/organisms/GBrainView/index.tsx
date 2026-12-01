@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import Markdown from 'marked-react'
 import { FeedItem, getFeedItems } from 'src/api/feed_items'
+import { type GoalAssessment, listGoals } from 'src/api/goals'
 import {
   decideLoopCandidate,
   deleteLoopDefinition,
@@ -406,6 +407,7 @@ const GBrainView: React.FC<{
   const [selectedPageContent, setSelectedPageContent] = useState<string | null>(null)
   const [loops, setLoops] = useState<LoopDefinition[]>([])
   const [loopRuns, setLoopRuns] = useState<LoopRun[]>([])
+  const [feedGoals, setFeedGoals] = useState<GoalAssessment[]>([])
   const [loopCandidates, setLoopCandidates] = useState<LoopCandidate[]>([])
   const [savingLoopId, setSavingLoopId] = useState<string | null>(null)
   const [processingRunId, setProcessingRunId] = useState<string | null>(null)
@@ -421,6 +423,7 @@ const GBrainView: React.FC<{
       invalidate()
       setLoopCandidates([])
       setLoopRuns([])
+      setFeedGoals([])
       setLoops([])
       setError(null)
       setLoading(false)
@@ -478,6 +481,26 @@ const GBrainView: React.FC<{
     [loopRuns],
   )
 
+  const goalLoopFeed = useMemo(() => {
+    const terminal = new Set(['completed', 'cancelled', 'expired', 'failed'])
+    return feedGoals
+      .filter(({ goal }) => goal.status === 'active' || goal.status === 'at_risk')
+      .flatMap(({ goal }) => {
+        const results = new Map(goal.keyResults.map(result => [result.id, result.title]))
+        const rows = loopRuns
+          .filter(run => !terminal.has(run.status))
+          .flatMap(run => {
+            const linkedResults = [...new Set(goal.loopLinks
+              .filter(link => link.loopId === run.loopId)
+              .map(link => results.get(link.keyResultId))
+              .filter((title): title is string => Boolean(title)))]
+            return linkedResults.length ? [{ run, linkedResults }] : []
+          })
+          .sort((a, b) => b.run.updatedAt - a.run.updatedAt)
+        return rows.length ? [{ goal, rows }] : []
+      })
+  }, [feedGoals, loopRuns])
+
   const refresh = useCallback(async () => {
     const profileRevision = getProfileRevision()
     const isCurrent = () => profileRevision === getProfileRevision()
@@ -523,7 +546,7 @@ const GBrainView: React.FC<{
     setBrainRoot(root)
     setLoops(loopDefinitions)
     setLoopRuns(runs)
-    const [meetingCandidates, emailCandidates] = await Promise.all([
+    const [meetingCandidates, emailCandidates, goals] = await Promise.all([
       Promise.all(
         (activityResult as FeedItem[])
           .map(meetingCandidateFromFeedItem)
@@ -532,8 +555,10 @@ const GBrainView: React.FC<{
           .map(candidate => observeLoopCandidate(candidate, root).catch(() => candidate)),
       ),
       discoverEmailLoopCandidates(50, root).catch(() => []),
+      root ? listGoals(root).catch(() => []) : Promise.resolve([]),
     ])
     if (!isCurrent()) return
+    setFeedGoals(goals)
     const candidateMap = new Map(
       [...candidates, ...meetingCandidates, ...emailCandidates].map(candidate => [
         candidate.id,
@@ -1299,6 +1324,35 @@ const GBrainView: React.FC<{
               </button>
             </div>
           </div>
+
+          {goalLoopFeed.length > 0 && (
+            <section className="LoopSection" aria-label="Goal-linked open loops">
+              <div className="BrainSectionHeading">
+                <div>
+                  <h2>Open loops by goal</h2>
+                  <p className="BrainSectionDescription">Based on the loop links you set in Goals.</p>
+                </div>
+              </div>
+              <div className="LoopCandidateList">
+                {goalLoopFeed.map(({ goal, rows }) => (
+                  <article key={goal.id}>
+                    <div>
+                      <h3>{goal.name}</h3>
+                      <p>{goal.objective}</p>
+                      <ul>
+                        {rows.map(({ run, linkedResults }) => (
+                          <li key={run.id}>
+                            <strong>{run.subject || loops.find(loop => loop.id === run.loopId)?.name || 'Open loop'}</strong>
+                            <span> · {linkedResults.join(', ')}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </section>
+          )}
 
           <section className="LoopSummary" aria-label="Loop summary">
             <div>
