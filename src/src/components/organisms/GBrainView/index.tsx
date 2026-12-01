@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import Markdown from 'marked-react'
 import { FeedItem, getFeedItems } from 'src/api/feed_items'
@@ -408,6 +408,8 @@ const GBrainView: React.FC<{
   const [loopCandidates, setLoopCandidates] = useState<LoopCandidate[]>([])
   const [savingLoopId, setSavingLoopId] = useState<string | null>(null)
   const [processingRunId, setProcessingRunId] = useState<string | null>(null)
+  const [preparingCandidateId, setPreparingCandidateId] = useState<string | null>(null)
+  const preparationLock = useRef(false)
   const [loading, setLoading] = useState(true)
 
   const people = useMemo(
@@ -551,11 +553,13 @@ const GBrainView: React.FC<{
 
   const acceptCandidate = useCallback(
     async (candidate: LoopCandidate) => {
-      if (processingRunId) return
+      if (preparationLock.current) return
       const template = STARTER_LOOPS.find(loop => loop.id === candidate.loopId)
       if (!template) return
       const runId = `run-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`
       let activeRun: LoopRun | undefined
+      preparationLock.current = true
+      setPreparingCandidateId(candidate.id)
       setProcessingRunId(runId)
       setError(null)
       try {
@@ -677,10 +681,12 @@ const GBrainView: React.FC<{
             .catch(() => undefined)
         }
       } finally {
+        preparationLock.current = false
+        setPreparingCandidateId(null)
         setProcessingRunId(null)
       }
     },
-    [brainRoot, loops, processingRunId, replaceRun],
+    [brainRoot, loops, replaceRun],
   )
 
   const dismissCandidate = useCallback(
@@ -1307,7 +1313,7 @@ const GBrainView: React.FC<{
                           disabled={processingRunId !== null}
                           onClick={() => acceptCandidate(candidate)}
                         >
-                          {processingRunId ? 'Preparing…' : 'Observe & prepare'}
+                          {preparingCandidateId === candidate.id ? 'Preparing…' : 'Observe & prepare'}
                         </button>
                       </div>
                     </article>
