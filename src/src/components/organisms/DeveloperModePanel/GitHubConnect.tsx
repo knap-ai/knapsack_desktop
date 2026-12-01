@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { isDeveloperChatRepo } from 'src/utils/developerChatRepo'
 
 interface GitHubConnectProps {
   activeRepo?: string
@@ -8,6 +9,7 @@ interface SkillCatalogEntry {
   name: string
   enabled?: boolean
   eligible?: boolean
+  missing?: string[]
 }
 
 const API_BASE = 'http://127.0.0.1:8897'
@@ -19,23 +21,23 @@ export default function GitHubConnect({ activeRepo }: GitHubConnectProps) {
   const [repoData, setRepoData] = useState<{
     open_issues: number
     open_prs: number
-    recent_commits: number
+    repo: string
   } | null>(null)
   const [loadingData, setLoadingData] = useState(false)
+  const [statsError, setStatsError] = useState('')
+  const [statsAttempt, setStatsAttempt] = useState(0)
 
   // Check GitHub skill status
   const checkStatus = useCallback(async () => {
     try {
       const resp = await fetch(`${API_BASE}/api/clawd/skills/status`)
       const data = await resp.json()
-      const skills: SkillCatalogEntry[] = data?.skills || []
+      if (!resp.ok || !Array.isArray(data?.skills)) throw new Error('skill inventory unavailable')
+      const skills: SkillCatalogEntry[] = data.skills
       const gh = skills.find((s: SkillCatalogEntry) => s.name === 'github')
 
-      if (gh?.enabled) {
-        setStatus('ready')
-      } else {
-        setStatus('not_installed')
-      }
+      if (gh?.enabled && gh.eligible !== false && !gh.missing?.length) setStatus('ready')
+      else setStatus(gh ? 'installed' : 'not_installed')
     } catch {
       setStatus('error')
       setError('Could not check skill status')
@@ -57,8 +59,8 @@ export default function GitHubConnect({ activeRepo }: GitHubConnectProps) {
         body: JSON.stringify({ source: 'clawhub', slug: 'github' }),
       })
       const data = await resp.json()
-      if (data.success) {
-        setStatus('ready')
+      if (resp.ok && data.success) {
+        await checkStatus()
       } else {
         setError(data.error || data.message || 'Install failed')
       }
@@ -67,40 +69,43 @@ export default function GitHubConnect({ activeRepo }: GitHubConnectProps) {
     } finally {
       setInstalling(false)
     }
-  }, [])
+  }, [checkStatus])
 
-  // Fetch repo activity data when connected and repo is set
-  const fetchRepoData = useCallback(async () => {
-    if (!activeRepo || status !== 'ready') return
-    setLoadingData(true)
-    try {
-      // Use public GitHub API for basic repo stats
-      const [issuesResp, prsResp] = await Promise.all([
-        fetch(`https://api.github.com/search/issues?q=repo:${activeRepo}+type:issue+state:open&per_page=1`, {
-          headers: { Accept: 'application/vnd.github.v3+json' },
-        }),
-        fetch(`https://api.github.com/search/issues?q=repo:${activeRepo}+type:pr+state:open&per_page=1`, {
-          headers: { Accept: 'application/vnd.github.v3+json' },
-        }),
-      ])
-      const issuesData = await issuesResp.json()
-      const prsData = await prsResp.json()
-
-      setRepoData({
-        open_issues: issuesData.total_count || 0,
-        open_prs: prsData.total_count || 0,
-        recent_commits: 0, // would need auth for this
-      })
-    } catch {
-      // Silently fail -- repo data is supplementary
-    } finally {
-      setLoadingData(false)
-    }
-  }, [activeRepo, status])
-
+  // Public stats are not proof of an authenticated GitHub connection.
   useEffect(() => {
-    fetchRepoData()
-  }, [fetchRepoData])
+    setRepoData(null)
+    setStatsError('')
+    setLoadingData(false)
+    if (!isDeveloperChatRepo(activeRepo) || status !== 'ready') return
+    const abort = new AbortController()
+    const timer = setTimeout(() => {
+      abort.abort()
+      setLoadingData(false)
+      setStatsError('Public repository statistics timed out. This does not indicate your GitHub sign-in status.')
+    }, 12_000)
+    setLoadingData(true)
+    const read = async (type: 'issue' | 'pr') => {
+      const query = new URLSearchParams({ q: `repo:${activeRepo} type:${type} state:open`, per_page: '1' })
+      const resp = await fetch(`https://api.github.com/search/issues?${query}`, {
+        signal: abort.signal,
+        headers: { Accept: 'application/vnd.github.v3+json' },
+      })
+      if (!resp.ok) throw new Error('public repo unavailable')
+      const data = await resp.json()
+      if (!Number.isSafeInteger(data?.total_count) || data.total_count < 0 || data.incomplete_results)
+        throw new Error('public stats incomplete')
+      return data.total_count as number
+    }
+    void Promise.all([read('issue'), read('pr')]).then(([issues, prs]) => {
+      if (!abort.signal.aborted) setRepoData({ repo: activeRepo, open_issues: issues, open_prs: prs })
+    }).catch(() => {
+      if (!abort.signal.aborted) setStatsError('Public statistics are unavailable for this repository. It may be private or GitHub may be rate-limiting.')
+    }).finally(() => {
+      clearTimeout(timer)
+      if (!abort.signal.aborted) setLoadingData(false)
+    })
+    return () => { clearTimeout(timer); abort.abort() }
+  }, [activeRepo, status, statsAttempt])
 
   return (
     <div className="DevModePanel__section">
@@ -118,14 +123,14 @@ export default function GitHubConnect({ activeRepo }: GitHubConnectProps) {
                 background: 'rgba(34,197,94,0.1)',
                 color: '#16a34a',
               }}
-            >
-              Connected
+             >
+              Skill available
             </span>
           )}
         </div>
         {status === 'ready' && (
           <button
-            onClick={fetchRepoData}
+            onClick={() => setStatsAttempt(value => value + 1)}
             disabled={loadingData}
             style={{
               fontSize: 10,
@@ -143,13 +148,13 @@ export default function GitHubConnect({ activeRepo }: GitHubConnectProps) {
       </div>
 
       {status === 'checking' && (
-        <div style={{ fontSize: 11, color: '#999' }}>Checking GitHub connection...</div>
+        <div style={{ fontSize: 11, color: '#999' }}>Checking the GitHub skill…</div>
       )}
 
       {status === 'not_installed' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <div style={{ fontSize: 11, color: '#666', lineHeight: 1.4 }}>
-            Connect GitHub to give agents access to your repos, PRs, issues, and commit history for richer project context.
+            Install the GitHub skill to use an existing GitHub CLI session. Installing does not sign in to GitHub.
           </div>
           <button
             onClick={handleInstall}
@@ -166,18 +171,20 @@ export default function GitHubConnect({ activeRepo }: GitHubConnectProps) {
               alignSelf: 'flex-start',
             }}
           >
-            {installing ? 'Connecting...' : 'Connect GitHub'}
+            {installing ? 'Installing…' : 'Install GitHub skill'}
           </button>
         </div>
       )}
 
       {status === 'installed' && (
         <div style={{ fontSize: 11, color: '#d97706' }}>
-          GitHub skill installed but not yet ready. Check OpenClaw settings.
+          GitHub skill installed but not ready. Check that the GitHub CLI is installed and has the intended account signed in.
         </div>
       )}
 
-      {status === 'ready' && repoData && activeRepo && (
+      {status === 'ready' && <p>GitHub sign-in and private repository access have not been verified.</p>}
+      {status === 'ready' && statsError && <p role="status">{statsError}</p>}
+      {status === 'ready' && repoData && repoData.repo === activeRepo && (
         <div style={{ display: 'flex', gap: 12, fontSize: 11 }}>
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
             <span style={{ fontSize: 16, fontWeight: 700, color: '#333' }}>{repoData.open_issues}</span>

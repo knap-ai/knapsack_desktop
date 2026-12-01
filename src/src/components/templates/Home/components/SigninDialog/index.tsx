@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { ConnectionKeys } from 'src/api/connections'
+import { ConnectionKeys, googleConnections, microsoftConnections } from 'src/api/connections'
 import { Profile } from 'src/hooks/auth/useAuth'
 import { OnboardingPrimaryButton } from 'src/pages/onboarding/template'
 
@@ -12,7 +12,7 @@ type SignInDialogProps = {
   isOpen: boolean
   handleClose: () => void
   profile: Profile | undefined
-  onConnectAccountClick: (keys: ConnectionKeys[]) => void
+  onConnectAccountClick: (keys: ConnectionKeys[], provider: 'Google' | 'Microsoft') => Promise<void>
   reconnectKeys: ConnectionKeys[]
 }
 
@@ -23,31 +23,46 @@ export const SignInDialog = ({
   onConnectAccountClick,
   reconnectKeys,
 }: SignInDialogProps) => {
-  const [isLoading, setIsLoading] = useState(false)
+  const [activeProvider, setActiveProvider] = useState<'Google' | 'Microsoft' | null>(null)
+  const attempt = useRef(0)
+  const locked = useRef(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
-    if (isOpen) {
-      setIsLoading(false)
-      setError('')
-    }
+    ++attempt.current
+    locked.current = false
+    setActiveProvider(null)
+    setError('')
   }, [isOpen])
 
   useEffect(() => {
-    if (!isLoading) return
+    if (!activeProvider) return
     const timeout = window.setTimeout(() => {
-      setIsLoading(false)
+      ++attempt.current
+      locked.current = false
+      setActiveProvider(null)
       setError('Sign-in has not completed. Finish in your browser, or try again. You can close this window and keep using Knapsack.')
     }, 60_000)
     return () => window.clearTimeout(timeout)
-  }, [isLoading])
+  }, [activeProvider])
 
-  const handleConnect = useCallback(() => {
+  const googleKeys = reconnectKeys.filter(key => Object.prototype.hasOwnProperty.call(googleConnections, key))
+  const microsoftKeys = reconnectKeys.filter(key => Object.prototype.hasOwnProperty.call(microsoftConnections, key))
+  const handleConnect = useCallback(async (provider: 'Google' | 'Microsoft', keys: ConnectionKeys[]) => {
+    if (!keys.length || locked.current) return
+    locked.current = true
+    const current = ++attempt.current
     setError('')
-    setIsLoading(true)
-    try { onConnectAccountClick(reconnectKeys) }
-    catch { setIsLoading(false); setError('Could not open sign-in. Please try again.') }
-  }, [reconnectKeys, onConnectAccountClick])
+    setActiveProvider(provider)
+    try {
+      await onConnectAccountClick(keys, provider)
+    } catch {
+      if (current !== attempt.current) return
+      locked.current = false
+      setActiveProvider(null)
+      setError(`Could not open ${provider} sign-in. Try again.`)
+    }
+  }, [onConnectAccountClick])
 
   return (
     <Dialog
@@ -57,23 +72,28 @@ export const SignInDialog = ({
       className="flex items-center justify-center my-[88px] h-[100vh]"
     >
       <div className="relative flex flex-col items-center w-[420px] rounded-lg border border-zinc-200 bg-white p-6 shadow-lg">
-        <p className="mt-6 text-center text-lg text-gray-900 font-Lora">
-          Reconnect your account <br /> {profile?.provider === ConnectionKeys.MICROSOFT_PROFILE ? 'Microsoft' : 'Google'} needs you to sign in again to resume syncing.
+        <h2 className="text-center text-lg text-gray-900 font-Lora">Reconnect a connection</h2>
+        {profile?.email && <p className="text-sm text-gray-600 mt-2">{profile.email}</p>}
+        <p className="text-sm text-gray-600 mt-2 text-center">
+          {activeProvider ? `Finish ${activeProvider} sign-in in your browser.` : 'Sign in to resume syncing. Your local notes stay available.'}
         </p>
-
-        <OnboardingPrimaryButton
-          size={ButtonSize.small}
-          disabled={isLoading}
-          className="mt-14 flex  items-center justify-center"
-          label={
-            profile?.provider == ConnectionKeys.MICROSOFT_PROFILE
-              ? 'Connect with Microsoft'
-              : 'Connect with Google'
-          }
-          onClick={() => handleConnect()}
-        />
+        <div className="flex flex-col gap-2 mt-4">
+          {googleKeys.length > 0 && <OnboardingPrimaryButton
+            size={ButtonSize.small}
+            disabled={!!activeProvider}
+            label="Reconnect Google now"
+            onClick={() => void handleConnect('Google', googleKeys)}
+          />}
+          {microsoftKeys.length > 0 && <OnboardingPrimaryButton
+            size={ButtonSize.small}
+            disabled={!!activeProvider}
+            label="Reconnect Microsoft now"
+            onClick={() => void handleConnect('Microsoft', microsoftKeys)}
+          />}
+        </div>
+        {!googleKeys.length && !microsoftKeys.length && <p className="text-sm">Open Connections to check the current account.</p>}
         {error && <p role="alert" className="mt-4 text-sm text-red-700">{error}</p>}
-        {isLoading && <LoadingIcon className="w-6 h-6 mt-4 ml-6" />}
+        {activeProvider && <LoadingIcon className="w-6 h-6 mt-4" />}
       </div>
     </Dialog>
   )

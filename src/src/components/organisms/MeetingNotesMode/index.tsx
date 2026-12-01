@@ -17,6 +17,7 @@ import { oneToOneParticipantName } from 'src/utils/oneToOneParticipant'
 import NotesGenerationRetry from './NotesGenerationRetry'
 import SavedAudioRecovery from './SavedAudioRecovery'
 import { useNotesEditReview } from './useNotesEditReview'
+import { meetingChatBriefSection, meetingChatNotesSection } from 'src/utils/meetingChatEvidence'
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import dayjs from 'dayjs'
 import { meetingDateLabel } from './meetingDateLabel'
@@ -644,6 +645,10 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
       .filter(Boolean)
       .join(', ') || 'Unknown'
     const lines = [
+      'You are answering from the inline meeting chat. Use this meeting’s notes first for what happened; the brief is preparation, not evidence of outcomes.',
+      `Meeting thread id: ${thread.id}`,
+      meetingChatNotesSection(notesMarkdown),
+      meetingChatBriefSection(briefPrepContent),
       'You are answering from the inline meeting chat. Answer from the meeting brief, notes, transcript, and details below before using broader memory.',
       'You have the same browser, web search, native integrations, and Knapsack Studio connector tools as the main chat. Use them when they materially improve the answer or when the user asks you to look something up.',
       'For short follow-ups, resolve the subject from the preceding conversation before answering. If a web/PDF fetch or text proxy fails, try the original official URL in the browser or an accessible official HTML page. Never invent source contents or conflate enforcement jurisdictions with current license jurisdictions; cite what you actually verified and state uncertainty plainly.',
@@ -659,12 +664,6 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
       meeting?.end ? `- End: ${dayjs.unix(meeting.end).format('MMM D, YYYY h:mm A')}` : '',
       meeting?.description ? `- Description: ${descriptionForPrompt(meeting.description)}` : '',
       `- Recording status: ${recordingHandlers.isRecording(thread.id) ? 'currently recording' : 'not recording'}`,
-      '',
-      'Current meeting brief:',
-      briefPrepContent || 'No brief is available yet.',
-      '',
-      'Current notes:',
-      notesMarkdown || 'No notes yet.',
       '',
       'Transcript:',
       meetingTranscriptContext || (recordingHandlers.isRecording(thread.id)
@@ -1132,7 +1131,7 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
     accountScope: activeSpellingUser,
     spellings: () => JSON.stringify(readCorrections(activeSpellingUser)),
     threadId: thread.id, completed: !!wasRecorded && !recordingHandlers.isRecording(thread.id),
-    notes: notesMarkdown, context: meetingChatContext.replace(`Current notes:\n${notesMarkdown || 'No notes yet.'}\n`, ''), queue: addToLLMQueue,
+    notes: notesMarkdown, context: meetingChatContext.replace(`${meetingChatNotesSection(notesMarkdown)}\n`, ''), queue: addToLLMQueue,
     flush: async () => { await debouncedSave.flush() },
     saved: value => {
       const normalized = normalizeMeetingNotesMarkdown(value)
