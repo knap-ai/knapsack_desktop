@@ -421,6 +421,9 @@ const GBrainView: React.FC<{
       invalidate()
       setLoopCandidates([])
       setLoopRuns([])
+      setLoops([])
+      setError(null)
+      setLoading(false)
     }
     window.addEventListener(PROFILE_CHANGED_EVENT, event)
     return () => {
@@ -476,6 +479,8 @@ const GBrainView: React.FC<{
   )
 
   const refresh = useCallback(async () => {
+    const profileRevision = getProfileRevision()
+    const isCurrent = () => profileRevision === getProfileRevision()
     setLoading(true)
     const now = Math.floor(Date.now() / 1000)
     const [
@@ -502,6 +507,7 @@ const GBrainView: React.FC<{
       listLoopCandidates().catch(() => []),
     ])
 
+    if (!isCurrent()) return
     setWorkspaces(workspaceResult.success ? workspaceResult.data : [])
     const recentActivity = (activityResult as FeedItem[])
       .filter(item => item.run || item.calendarEvent || item.automation)
@@ -527,6 +533,7 @@ const GBrainView: React.FC<{
       ),
       discoverEmailLoopCandidates(50, root).catch(() => []),
     ])
+    if (!isCurrent()) return
     const candidateMap = new Map(
       [...candidates, ...meetingCandidates, ...emailCandidates].map(candidate => [
         candidate.id,
@@ -540,6 +547,7 @@ const GBrainView: React.FC<{
         query: '',
         limit: 12,
       }).catch(() => [])
+      if (!isCurrent()) return
       setSavedPages(pages)
     }
     setLoading(false)
