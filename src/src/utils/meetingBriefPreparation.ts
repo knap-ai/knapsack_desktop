@@ -275,7 +275,15 @@ async function buildBriefContext(input: BriefInput, userEmailSet: Set<string>, o
 
 }
 
-export async function requestMeetingBrief(input: BriefInput, { refresh = false, isCurrent = () => true } = {}): Promise<SavedMeetingBrief> {
+type BriefRequestOptions = {
+  refresh?: boolean
+  isCurrent?: () => boolean
+}
+
+export async function requestMeetingBrief(
+  input: BriefInput,
+  { refresh = false, isCurrent = () => true }: BriefRequestOptions = {},
+): Promise<SavedMeetingBrief> {
   const { meeting, userEmail, userName, userEmails, addToLLMQueue } = input
   const authority = meetingBriefAuthority()
   const owner = await KNLocalStorage.getItem('KN_PROFILE')
