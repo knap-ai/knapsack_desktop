@@ -10,8 +10,8 @@ dayjs.extend(relativeTime)
 
 // Strip markdown formatting for plain-text notification display.
 // LLMs sometimes include bold/italic/links even when asked for plain text.
-function stripMarkdown(s: string): string {
-  return s
+function stripMarkdown(s: string, keepLines = false): string {
+  const plain = s
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')   // [text](url) → text
     .replace(/\*\*([^*]+)\*\*/g, '$1')          // **bold** → bold
     .replace(/\*([^*]+)\*/g, '$1')              // *italic* → italic
@@ -19,8 +19,8 @@ function stripMarkdown(s: string): string {
     .replace(/_([^_]+)_/g, '$1')                // _italic_ → italic
     .replace(/^#{1,6}\s+/gm, '')                // # headers → stripped
     .replace(/`([^`]+)`/g, '$1')                // `code` → code
-    .replace(/\n+/g, ' ')                       // newlines → spaces
     .trim()
+  return keepLines ? plain : plain.replace(/\n+/g, ' ')
 }
 
 export interface ButtonConfig {
@@ -87,11 +87,12 @@ function NotificationWindow() {
   }
 
   return (
-    <div className="flex w-full bg-white rounded-lg overflow-visible">
-      <div className="relative w-full bg-gray-100 bg-opacity-65 backdrop-blur-lg rounded-lg p-3 flex items-start gap-3 group overflow-visible">
+    <div className="flex w-full max-h-screen bg-white rounded-lg overflow-hidden">
+      <div className="relative w-full bg-gray-100 bg-opacity-65 backdrop-blur-lg rounded-lg p-3 flex items-start gap-3 group min-h-0 overflow-hidden">
         <button
+          aria-label="Dismiss notification"
           onClick={() => invoke('close_notification_window')}
-          className="absolute top-1 left-1 opacity-0 group-hover:opacity-100 transition-opacity text-gray-500 hover:text-gray-700 p-1"
+          className="absolute top-1 left-1 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity text-gray-500 hover:text-gray-700 p-1"
         >
           <svg
             width="8"
@@ -117,7 +118,12 @@ function NotificationWindow() {
           />
         </div>
 
-        <div className="flex-1 min-w-0 pr-1">
+        <div
+          className="flex-1 min-w-0 min-h-0 max-h-[calc(100vh-24px)] overflow-y-auto pr-2"
+          tabIndex={brief ? 0 : undefined}
+          role={brief ? "region" : undefined}
+          aria-label={brief ? "Meeting notification brief" : undefined}
+        >
           <h3 className="text-[14px] font-semibold text-gray-900 line-clamp-2">
             {stripMarkdown(title)}
           </h3>
@@ -129,8 +135,8 @@ function NotificationWindow() {
               <div className="text-[10px] uppercase tracking-[0.08em] font-semibold text-lime-800 mb-0.5">
                 Your brief
               </div>
-              <p className="text-[12px] leading-[1.4] text-gray-700 line-clamp-3">
-                {stripMarkdown(brief)}
+              <p className="text-[12px] leading-[1.4] text-gray-700 whitespace-pre-line break-words">
+                {stripMarkdown(brief, true)}
               </p>
             </div>
           )}
