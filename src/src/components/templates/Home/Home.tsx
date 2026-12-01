@@ -505,6 +505,18 @@ function Home({
     openMicrosoftAuthScreen(scopes, connectionKeys)
   }
 
+  const onReconnectAccountClick = useCallback(async (keys: ConnectionKeys[], provider: 'Google' | 'Microsoft') => {
+    const catalog = provider === 'Google' ? googleConnections : microsoftConnections
+    if (!keys.length || keys.some(key => !Object.prototype.hasOwnProperty.call(catalog, key))) throw new Error('Invalid reconnect request')
+    const scopes = [...new Set(keys.flatMap(key => catalog[key].scopes))]
+    if (provider === 'Google') {
+      await openGoogleAuthScreen(scopes.join(' '), undefined, { rejectOnLaunchFailure: true })
+    } else {
+      const microsoftScopes = [...new Set([...microsoftConnections[ConnectionKeys.MICROSOFT_PROFILE].scopes, ...scopes])]
+      await openMicrosoftAuthScreen(microsoftScopes.join(' '), keys)
+    }
+  }, [])
+
   const handleSigninGoogleButtonClick = () => {
     try {
       openGoogleAuthScreen(googleConnections[ConnectionKeys.GOOGLE_PROFILE].scopes.join(' '))
@@ -723,7 +735,7 @@ function Home({
         isOpen={isSignInDialogOpened}
         handleClose={() => setIsSignInDialogOpened(false)}
         profile={auth.profile}
-        onConnectAccountClick={onConnectAccountClick}
+        onConnectAccountClick={onReconnectAccountClick}
         reconnectKeys={reconnectKeys}
       />
       <AutomationLabModal

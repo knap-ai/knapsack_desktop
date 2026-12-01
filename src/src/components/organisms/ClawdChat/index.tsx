@@ -1,3 +1,4 @@
+import { selectedDeveloperChatRepo } from 'src/utils/developerChatRepo'
 import { useAssistantControls } from './useAssistantControls'
 import ChatSelectionActions from './ChatSelectionActions'
 import { useAutoGrowingComposer } from './useAutoGrowingComposer'
@@ -5282,6 +5283,7 @@ export default function ClawdChat({ onNotesEditRequest, active = true, foregroun
     // different chat before this instance re-rendered.
     const advancedModeAtSend = localStorage.getItem(ADVANCED_MODE_STORAGE) === 'true'
     const developerModeAtSend = localStorage.getItem(DEVELOPER_MODE_STORAGE) === 'true'
+    const developerRepoAtSend = selectedDeveloperChatRepo(localStorage, userEmail, developerModeAtSend, scopedInlineChat, text, detectBuildIntent(text))
     const storedAutonomyMode = localStorage.getItem(AUTONOMY_MODE_STORAGE)
     const autonomyModeAtSend: AutonomyMode =
       storedAutonomyMode === 'assist' || storedAutonomyMode === 'autonomous'
@@ -5806,6 +5808,10 @@ ${context.text}`
             clearTimeout(driveTimer)
             controller.signal.removeEventListener('abort', cancelDrive)
           }
+        }
+
+        if (developerRepoAtSend) {
+          actualText = `Selected developer repository: ${developerRepoAtSend}. Use this repository for codebase questions unless the user explicitly names a different target. Verify the exact repository, ref, and read access before making claims. This is a selection hint, not GitHub authorization, approval to change code, or proof of access.\n\n${actualText}`
         }
 
         if (contextPrefix?.trim()) {
