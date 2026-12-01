@@ -108,6 +108,7 @@ function incidentHook(options = {}) {
   const states = []; let cursor = 0, queued; const refs=[]; let refCursor=0
   const effects = { writes: [], deleted: 0, finished: 0 }
   const modules = {
+    "src/utils/meetingTemplateProvenance": utility("meetingTemplateProvenance"),
     'src/utils/notesGenerationAdmission': admissionUtility,
     'src/utils/profileScope':{getProfileRevision:()=>0,PROFILE_CHANGED_EVENT:'fixture-profile-changed'},'src/utils/nameCorrections':{readCorrections:()=>[],spellingContext:()=>'',CORRECTIONS_CHANGED:'fixture-spellings'},'src/utils/meetingSpeakerIdentity': utility('meetingSpeakerIdentity'),
     'src/utils/notesSave':utility('notesSave'),
