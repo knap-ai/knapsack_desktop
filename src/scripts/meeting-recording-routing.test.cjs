@@ -82,14 +82,10 @@ test('follow-up drafts use meeting substance and exclude all of the user identit
   }
 })
 
-test('meeting selection keeps the current window size until recording starts', () => {
+test('meeting selection and recording transitions keep the current window size', () => {
   const notes = source('components/organisms/MeetingNotesMode/index.tsx')
   assert.match(notes, /const isMeetingRecording = recordingHandlers\.isRecording\(thread\.id\)/)
-  assert.match(
-    notes,
-    /useEffect\(\(\) => \{\s*if \(!isMeetingRecording\) return\s*return enterMeetingWindowLayout\(\)\s*\}, \[isMeetingRecording\]\)/,
-  )
-  assert.doesNotMatch(notes, /useEffect\(\(\) => enterMeetingWindowLayout\(\), \[\]\)/)
+  assert.doesNotMatch(notes, /enterMeetingWindowLayout|\.setFullscreen\s*\(|\.maximize\s*\(|\.setSize\s*\(|\.setPosition\s*\(/)
 })
 
 test('upcoming meetings produce a native reminder without requiring proactive mode', () => {
