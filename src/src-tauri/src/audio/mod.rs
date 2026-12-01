@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod capture_lifecycle;
+mod input_stream;
 pub mod encode;
 pub mod mic_monitor;
 pub mod microphone;
