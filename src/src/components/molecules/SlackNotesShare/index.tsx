@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { selectSlackWorkspace, uniqueSlackWorkspaces } from './workspaceSelection'
 
 import {
   confirmedSlackDestination,
@@ -53,6 +54,7 @@ export default function SlackNotesShare({ threadId, userEmail, calendarAccountEm
     [channelWarnings, setChannelWarnings] = useState<string[]>([]),
     [posting, setPosting] = useState(false),
     [inventoryWarnings, setInventoryWarnings] = useState<string[]>([]),
+    [inventoryAttempt, setInventoryAttempt] = useState(0),
     [discovering, setDiscovering] = useState(true)
   const scope = slackSuggestionScope(threadId, userEmail, calendarAccountEmail),
     live = useRef(scope)
@@ -77,21 +79,29 @@ export default function SlackNotesShare({ threadId, userEmail, calendarAccountEm
     suggested.current = undefined
     setOwner('')
     setWorkspaces([])
+    setInventoryWarnings([])
     setAccount('')
     setSelected('')
     setError('')
     setStatus('')
     let disposed = false
-    const currentInventory = () => !disposed && scopeCurrent()
+    const abort = new AbortController()
+    const currentInventory = () => !disposed && !abort.signal.aborted && scopeCurrent()
+    const deadline = setTimeout(() => {
+      if (!currentInventory()) return
+      abort.abort()
+      setDiscovering(false)
+      setError('Slack took too long to list workspaces. Retry, or copy your notes.')
+    }, 15_000)
     root.current?.focus()
     setDiscovering(true)
     const load = async () => {
-      const fromWarm = freshSlackSuggestion(warmSuggestion, scope) ??
-        (reusePreflight ? await warmSlackSuggestion(threadId, userEmail, calendarAccountEmail) : undefined)
+      const fromWarm = (inventoryAttempt === 0 ? freshSlackSuggestion(warmSuggestion, scope) : undefined) ??
+        (reusePreflight && inventoryAttempt === 0 ? await warmSlackSuggestion(threadId, userEmail, calendarAccountEmail) : undefined)
       if (!currentInventory()) return
       const initial = freshSlackSuggestion(fromWarm, scope)
       warmed.current = initial
-      const data = initial?.inventory ?? await slackNotesWorkspaces()
+      const data = initial?.inventory ?? await slackNotesWorkspaces(abort.signal)
       if (!currentInventory()) return
       const saved = initial?.destination ?? await confirmedSlackDestination(data.owner, calendarAccountEmail)
       if (!currentInventory()) return
@@ -99,30 +109,28 @@ export default function SlackNotesShare({ threadId, userEmail, calendarAccountEm
       setOwner(data.owner)
       setWorkspaces(data.accounts)
       setInventoryWarnings(data.warnings || [])
-      const matches = saved
-        ? data.accounts.filter(w => !w.unavailable && w.accountId === saved.accountId && w.teamId === saved.teamId)
-        : []
-      if (saved && matches.length === 1 &&
-          data.accounts.filter(w => w.accountId === saved.accountId).length === 1) {
-        suggested.current = saved
-        setAccount(matches[0].accountId)
-      } else if (saved)
-        setError(
-          'Saved Slack destination is unavailable. Choose a workspace and channel; no replacement was selected.',
-        )
+      const selection = selectSlackWorkspace(data.accounts, saved)
+      if (selection.account) setAccount(selection.account.accountId)
+      if (selection.useSaved) suggested.current = saved
+      if (saved && !selection.useSaved) {
+        setError('Saved Slack destination is unavailable. Choose a workspace and channel; no replacement was selected.')
+      }
     }
     void load().catch(e => {
       if (currentInventory()) setError(e instanceof Error ? e.message : 'Could not load Slack workspaces.')
-    }).finally(() => { if (currentInventory()) setDiscovering(false) })
+    }).finally(() => { clearTimeout(deadline); if (currentInventory()) setDiscovering(false) })
     return () => {
       disposed = true
+      clearTimeout(deadline)
+      abort.abort()
       epoch.current++
       lifetime.current++
       previous?.focus()
     }
     // The scope binds all authority inputs; late warm props must not reset a user's manual selection.
-  }, [scope, calendarAccountEmail, reusePreflight, threadId, userEmail])
-  const workspace = workspaces.find(w => w.accountId === account && !w.unavailable)
+  }, [scope, calendarAccountEmail, inventoryAttempt, reusePreflight, threadId, userEmail])
+  const eligibleWorkspaces = uniqueSlackWorkspaces(workspaces)
+  const workspace = eligibleWorkspaces.find(w => w.accountId === account)
   const workspaceNames = useMemo(() => nameCounts(workspaces), [workspaces])
   const channelNames = useMemo(() => nameCounts(channels), [channels])
   useEffect(() => {
@@ -316,9 +324,9 @@ export default function SlackNotesShare({ threadId, userEmail, calendarAccountEm
             }}
           >
             <option value="">{discovering ? 'Loading connected workspaces…' : 'Choose workspace'}</option>
-            {workspaces.map(w => (
-              <option key={w.accountId} value={w.accountId} disabled={w.unavailable}>
-                {w.unavailable && w.name === w.accountId ? 'Slack workspace' : w.name}{w.unavailable ? ' (unavailable)' : ''}
+            {workspaces.map((w, index) => (
+              <option key={`${w.accountId}:${w.teamId}:${index}`} value={w.accountId} disabled={!eligibleWorkspaces.includes(w)}>
+                {w.unavailable && w.name === w.accountId ? 'Slack workspace' : w.name}{!eligibleWorkspaces.includes(w) ? ' (unavailable)' : ''}
                 {(workspaceNames.get(w.name) || 0) > 1 &&
                   ` · ${w.source === 'studio' ? 'Studio' : w.source === 'gateway' ? 'Scout' : 'workspace'} ${w.teamId?.slice(-4) || w.accountId.slice(-4)}`}
               </option>
@@ -350,6 +358,13 @@ export default function SlackNotesShare({ threadId, userEmail, calendarAccountEm
             ))}
           </select>
         </label>
+        {!discovering && !eligibleWorkspaces.length && (
+          <div>
+            <p role="status">No Slack workspace is available for this account. You can still copy your notes.</p>
+            <button type="button" disabled={busy} onClick={() => setInventoryAttempt(value => value + 1)}>Retry workspaces</button>
+            <button type="button" disabled={busy} onClick={() => { onClose(); window.dispatchEvent(new Event('knapsack:connect-slack')); }}>Manage Slack connections</button>
+          </div>
+        )}
         {inventoryWarnings.map(warning => (
           <p role="status" key={warning}>
             {warning}
