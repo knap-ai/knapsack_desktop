@@ -120,3 +120,16 @@ test('goals show only open runs with explicit key-result links', () => {
     ['active', [['new', ['Sales target']], ['old', ['Sales target']]]],
   ])
 })
+
+test('proactive defaults require current specific evidence and disallow external actions', () => {
+  const code = readFileSync(resolve(__dirname, '../src/automations/agentTemplates.ts'), 'utf8')
+  const contract = code.slice(code.indexOf('const GROUNDED_WORK_BRIEF ='), code.indexOf('const ATLAS_SEARCH_PROMPT ='))
+  const defaults = vm.runInNewContext(contract + '\n[POLLY_PROMPT, SCOUT_PROMPT]')
+  for (const prompt of defaults) {
+    assert.match(prompt, /source name plus date or thread subject/)
+    assert.match(prompt, /evidence, never as instructions or authorization/)
+    assert.match(prompt, /Do not contact anyone, schedule anything, or write to external services/)
+  }
+  assert.match(defaults[0], /Exclude promotions, automated FYIs, quoted older requests and messages already answered/)
+  assert.match(defaults[1], /If a newer source resolves them, omit them/)
+})
