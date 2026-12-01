@@ -27,7 +27,6 @@ interface SendEmailButtonProps {
   body: string
   threadId?: string
   emailUid: string
-  profileProvider: string
   shouldSend: boolean
   action: AutopilotActions
   onSuccess?: () => void
@@ -45,13 +44,15 @@ const SendEmailButton = ({
   onSuccess,
   onError,
   emailUid,
-  profileProvider,
   shouldSend,
   action: propAction,
   updateAction,
 }: SendEmailButtonProps) => {
   const [localAction, setLocalAction] = useState<AutopilotActions>(propAction);
-  const [isSending, setIsSending] = useState(false);
+  const [replyStatus, setReplyStatus] = useState<'ready' | 'sending' | 'sent' | 'unconfirmed'>('ready');
+  const [sendNotice, setSendNotice] = useState('');
+  const replyStatusRef = useRef(replyStatus);
+  const isSending = replyStatus === 'sending';
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const isUserChangeRef = useRef(false);
@@ -95,12 +96,35 @@ const SendEmailButton = ({
     return () => clearInterval(intervalId);
   }, [localAction, updateAction]);
 
+  const updateReplyStatus = (status: typeof replyStatus) => {
+    replyStatusRef.current = status;
+    setReplyStatus(status);
+  };
+
   const handleSend = async () => {
-    setIsSending(true);
+    // Mouse, keyboard and an existing provider response can overlap before React re-renders.
+    if (replyStatusRef.current !== 'ready') return;
+    const sender = (accountEmail || userEmail).trim();
+    const provider = previousEmail.provider;
+    if (!body.trim()) {
+      setSendNotice('Write a reply before sending.');
+      return;
+    }
+    if (!sender || !emailUid || (provider === ConnectionKeys.GOOGLE_PROFILE && !threadId)) {
+      setSendNotice('The reply is missing its original message or sending account. Refresh the email before sending.');
+      return;
+    }
+    if (provider !== ConnectionKeys.MICROSOFT_PROFILE && provider !== ConnectionKeys.GOOGLE_PROFILE) {
+      setSendNotice('The sending account for this message could not be identified.');
+      return;
+    }
+
+    updateReplyStatus('sending');
+    setSendNotice('');
     try {
-      if (profileProvider === ConnectionKeys.MICROSOFT_PROFILE) {
-        const dataFetcher = new DataFetcher()
-        await dataFetcher.postOutlookSendReply(accountEmail || userEmail, emailUid, body, previousEmail)
+      if (provider === ConnectionKeys.MICROSOFT_PROFILE) {
+        const dataFetcher = new DataFetcher();
+        await dataFetcher.postOutlookSendReply(sender, emailUid, body, previousEmail);
       } else {
         await sendGmailReply({
           previousEmail,
@@ -108,15 +132,18 @@ const SendEmailButton = ({
           userName,
           body,
           threadId,
-          accountEmail,
+          accountEmail: sender,
         });
       }
-      onSuccess?.();
     } catch (error) {
-      onError?.(error as Error);
-    } finally {
-      setIsSending(false);
+      updateReplyStatus('unconfirmed');
+      setSendNotice('Could not confirm the reply was sent. Check Sent before retrying.');
+      onError?.(error instanceof Error ? error : new Error('Could not confirm reply.'));
+      return;
     }
+    updateReplyStatus('sent');
+    setSendNotice('Reply sent.');
+    onSuccess?.();
   };
 
   const handleActionSelect = (selectedAction: AutopilotActions) => {
@@ -165,8 +192,9 @@ const SendEmailButton = ({
   return (
     <div className="relative shrink-0" ref={dropdownRef}>
       <button
+        type="button"
         onClick={handleSend}
-        disabled={isSending}
+        disabled={replyStatus !== 'ready'}
         className={`inline-flex items-center pl-2 pr-3 py-1.5 whitespace-nowrap border border-transparent text-sm font-medium rounded-full shadow-sm text-white bg-ks-red-800 hover:bg-ks-red-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ks-red-500 gap-2 ${
           isSending ? 'opacity-50 cursor-not-allowed' : ''
         }`}
@@ -192,12 +220,23 @@ const SendEmailButton = ({
           </>
         )}
       </button>
+      {sendNotice && <p role={replyStatus === 'sent' ? 'status' : 'alert'} className="mt-1 max-w-64 whitespace-normal text-xs">{sendNotice}</p>}
+      {replyStatus === 'unconfirmed' && (
+        <button
+          type="button"
+          className="text-xs underline"
+          onClick={() => { updateReplyStatus('ready'); setSendNotice(''); }}
+        >
+          Enable retry after checking Sent
+        </button>
+      )}
       {isDropdownOpen && (
         <div className="absolute left-0 mt-2 w-44 shadow-lg bg-white border-grey border-2 rounded-md overflow-hidden">
           <div className="py-0" role="menu" aria-orientation="vertical" aria-labelledby="options-menu">
             {
               options.map((option) => (
                 <button
+                  type="button"
                   key={option.value}
                   onClick={() => handleActionSelect(option.value)}
                   className="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 hover:text-gray-900 w-full text-left"
