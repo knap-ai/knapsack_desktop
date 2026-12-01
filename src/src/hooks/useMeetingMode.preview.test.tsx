@@ -3,6 +3,7 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { deleteTranscript, getTranscript } from 'src/api/transcripts'
 import { KNLocalStorage } from 'src/utils/KNLocalStorage'
 import { cancelNotesGeneration } from 'src/utils/notesGeneration'
+import { findSavedMeetingTemplate } from 'src/utils/meetingTemplateProvenance'
 import { capturePostMeetingSource } from 'src/utils/postMeetingSource'
 import { PROFILE_CHANGED_EVENT } from 'src/utils/profileScope'
 import { shouldSaveTranscript } from 'src/utils/settings'
@@ -303,4 +304,36 @@ it('an identity-prop round trip cannot revive a preview without a profile event'
   expect(f.hook.result.current.retryPreview).toBeNull()
   f.hook.rerender({ email: 'owner@example.test' })
   expect(f.hook.result.current.retryPreview).toBeNull()
+})
+
+it('publishes template provenance only after the normal notes write is acknowledged', async () => {
+  vi.stubGlobal('crypto', {
+    subtle: { digest: async (_algorithm: string, data: Uint8Array) => Uint8Array.from(data).buffer },
+  })
+  let release!: (value: { ok: boolean; json: () => Promise<{ success: boolean }> }) => void
+  const fetcher = vi.fn(() => new Promise(resolve => { release = resolve }))
+  vi.stubGlobal('fetch', fetcher)
+  const f = fixture()
+  const scope = { uuid: owner.uuid, email: owner.email, threadId: f.thread }
+  const body = 'Synthetic notes'
+  const attempt = await f.start('save')
+  let completion!: Promise<unknown>
+  act(() => { completion = attempt.request.messageFinishCallback(body) })
+  await waitFor(() => expect(fetcher).toHaveBeenCalledOnce())
+  expect(await findSavedMeetingTemplate(localStorage, scope, body)).toBeNull()
+  await act(async () => {
+    release({ ok: true, json: async () => ({ success: true }) })
+    await completion
+    await attempt.work
+  })
+  expect(await findSavedMeetingTemplate(localStorage, scope, body)).toBe(template.key)
+  const failure = await f.start('save')
+  act(() => { completion = failure.request.messageFinishCallback('failed replacement') })
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
+  await act(async () => {
+    release({ ok: false, json: async () => ({ success: false }) })
+    await completion
+    await expect(failure.work).rejects.toThrow('Failed saving notes locally')
+  })
+  expect(await findSavedMeetingTemplate(localStorage, scope, body)).toBe(template.key)
 })

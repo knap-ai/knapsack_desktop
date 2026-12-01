@@ -1,3 +1,4 @@
+import { findSavedMeetingTemplate } from 'src/utils/meetingTemplateProvenance'
 import RecoveredCopy from './RecoveredCopy'
 import { MeetingPeopleAddButton, useMeetingPeopleActions } from './MeetingPeopleActions'
 import { exactMeetingPeopleLocator } from 'src/api/meetingPeopleActions'
@@ -1115,6 +1116,56 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
     return () => { active = false;window.removeEventListener(PROFILE_CHANGED_EVENT,refresh) }
   }, [userEmail])
   const activeSpellingUser=userEmail && spellingEmail===userEmail.toLowerCase() ? spellingUser : ''
+  const templateReceiptIdentity = JSON.stringify([activeSpellingUser, userEmail, thread.id, getProfileRevision()])
+  const [savedTemplate, setSavedTemplate] = useState<{ identity: string; body: string; key: string } | null>(null)
+  useEffect(() => {
+    if (!activeSpellingUser || !userEmail || !notesMarkdown.trim() || isInitialLoading || notesReadError) return
+    let current = true
+    const revision = getProfileRevision()
+    void findSavedMeetingTemplate(localStorage, { uuid: activeSpellingUser, email: userEmail, threadId: thread.id }, notesMarkdown)
+      .then(key => {
+        if (current && revision === getProfileRevision()) {
+          setSavedTemplate(key ? { identity: templateReceiptIdentity, body: notesMarkdown, key } : null)
+        }
+      })
+    return () => { current = false }
+  }, [activeSpellingUser, userEmail, thread.id, templateReceiptIdentity, notesMarkdown, isInitialLoading, notesReadError, isLLMLoading])
+  const confirmedTemplateKey = !isInitialLoading && !notesReadError &&
+    savedTemplate?.identity === templateReceiptIdentity && savedTemplate.body === notesMarkdown
+    ? savedTemplate.key : null
+  const confirmedTemplate = confirmedTemplateKey && Object.prototype.hasOwnProperty.call(MEETING_TEMPLATES, confirmedTemplateKey)
+    ? MEETING_TEMPLATES[confirmedTemplateKey] : null
+
+  const selectedTemplateRef = useRef(templatePrompt.key)
+  selectedTemplateRef.current = templatePrompt.key
+  const pendingTemplateGeneration = useRef<string | null>(null)
+
+  const regenerateWithSelectedTemplate = async () => {
+    const threadId = thread.id
+    const profileRevision = getProfileRevision()
+    const viewEpoch = notesViewEpoch.current
+    const editRevision = notesHydrationRevision.current
+    const selectedKey = templatePrompt.key
+    const requestKey = JSON.stringify([threadId, viewEpoch, profileRevision])
+    if (pendingTemplateGeneration.current === requestKey) return
+    pendingTemplateGeneration.current = requestKey
+    const current = () => activeNotesThreadIdRef.current === threadId &&
+      selectedTemplateRef.current === selectedKey &&
+      profileRevision === getProfileRevision() && viewEpoch === notesViewEpoch.current &&
+      editRevision === notesHydrationRevision.current
+    try {
+      const existing = await fetchNotes(undefined, true)
+      if (!current()) return
+      await synthesizeContent(threadId, existing ?? '', meeting)
+    } catch {
+      // The synthesis hook already exposes generation failures. A separate
+      // scoped-read failure is shown without discarding the current notes.
+      if (current()) setSaveState('Could not finish regeneration. Check your saved notes or retry.')
+    } finally {
+      if (pendingTemplateGeneration.current === requestKey) pendingTemplateGeneration.current = null
+    }
+  }
+
   const notesEdit = useNotesEditReview({
     accountScope: activeSpellingUser,
     spellings: () => JSON.stringify(readCorrections(activeSpellingUser)),
@@ -1225,27 +1276,6 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
       unlistenHeartbeatPromise.then(unlisten => unlisten())
     }
   }, [thread.id, editor, isLLMLoading, synthesisState])
-
-  // Track the previous promptTemplate to detect changes
-  const previousPromptTemplateRef = React.useRef(thread.promptTemplate)
-
-  useEffect(() => {
-    if (
-      previousPromptTemplateRef.current !== thread.promptTemplate &&
-      thread.id &&
-      wasRecorded
-    ) {
-      recordingHandlers.generateNotes(
-        thread.id,
-        synthesizeContent,
-        saveNotes,
-        notesMarkdown,
-        meeting,
-      )
-    }
-
-    previousPromptTemplateRef.current = thread.promptTemplate
-  }, [thread.promptTemplate])
 
   useEffect(() => {
     setIsEditing(!wasRecorded)
@@ -2365,7 +2395,7 @@ Be direct, specific, and concise. No filler text.`
             thread={thread}
             feedItemId={feedItemId}
             feed={feed}
-            templateLabel={templatePrompt.title}
+            templateLabel={`Generation template: ${templatePrompt.title}`}
             transcriptAvailable={transcriptAvailable}
             hasActionItems={hasActionItems()}
             onOpenTemplatesClick={handleOpenTemplates}
@@ -2392,6 +2422,19 @@ Be direct, specific, and concise. No filler text.`
             <button type="button" className="underline" onClick={() => setSlackShareOpen(true)}>
               {inlineSlackSuggestion ? 'Change' : 'Choose Slack destination'}
             </button>
+          </div>
+        )}
+        {wasRecorded && transcriptAvailable && !recordingHandlers.isRecording(thread.id) &&
+          !isEndingMeetingState && !isInitialLoading && !isEditing && !notesSynthesisActive && notesMarkdown.trim() && (
+          <div className="flex flex-wrap items-center gap-2 text-xs py-1" aria-label="Notes template status">
+            <span>{confirmedTemplate ? `Saved with ${confirmedTemplate.title}` : 'Current notes are not linked to a verified template.'}</span>
+            {confirmedTemplateKey !== templatePrompt.key && (
+              <button type="button" className="underline"
+                title="Replace current notes only after new notes save successfully"
+                onClick={() => void regenerateWithSelectedTemplate()}>
+                Regenerate with {templatePrompt.title}
+              </button>
+            )}
           </div>
         )}
         {saveState && <p className="meeting-notes-save-status" role="status">{saveState}</p>}
