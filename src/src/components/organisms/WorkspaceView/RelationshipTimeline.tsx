@@ -29,7 +29,7 @@ export default function RelationshipTimeline({
   onOpenCalendar?: (source: RelationshipSource) => Promise<void>
 }) {
   const [highlights, setHighlights] = useState(false)
-  const [newest, setNewest] = useState(false)
+  const [newest, setNewest] = useState(true)
   const [limit, setLimit] = useState(12)
   const [sourceError, setSourceError] = useState<string | null>(null)
   const [opening, setOpening] = useState<string | null>(null)
@@ -78,11 +78,11 @@ export default function RelationshipTimeline({
       </div>
     )
   return (
-    <section className="relationship-story" aria-label={person ? 'Relationship timeline' : 'Timeline'}>
+    <section className="relationship-story" aria-label="Timeline">
       <div className="relationship-story__intro">
         <div>
           <p className="relationship-story__eyebrow">{person ? 'The story so far' : 'Project timeline'}</p>
-          <h2>Moments that moved things forward</h2>
+          <h2>{person ? 'Your shared history' : 'The project so far'}</h2>
           <p>
             {dates.length ? `${date(Math.min(...dates))} — ${date(Math.max(...dates))} · ` : ''}
             {milestones.length} {milestones.length === 1 ? 'moment' : 'moments'} from saved evidence
@@ -112,8 +112,7 @@ export default function RelationshipTimeline({
         </div>
       </div>
       <p className="relationship-story__caption">
-        Larger cards highlight suggested milestones from source titles and tags. Saved summaries are
-        context, not verified outcomes. Open the evidence to see the full story.
+        Related saved sources are grouped. Open a source for the original email, notes or event.
       </p>
       {evidence?.truncated && (
         <p role="status">
@@ -226,7 +225,7 @@ export default function RelationshipTimeline({
           className="relationship-story__more"
           onClick={() => setLimit(value => value + 12)}
         >
-          Continue the story · {sorted.length - limit} more
+          {newest ? 'Show older history' : 'Continue timeline'} · {sorted.length - limit} more
         </button>
       )}
     </section>

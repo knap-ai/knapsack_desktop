@@ -43,3 +43,4 @@
   .relationship-story__card, .relationship-story__event:nth-child(even) .relationship-story__card { grid-column: 2; }
   .relationship-story__event--major .relationship-story__card { padding: 18px; }
 }
+.relationship-profile-avatar { display: grid; place-items: center; flex: 0 0 44px; width: 44px; height: 44px; border-radius: 50%; background: #f4ebe7; color: #783b36; font-size: 14px; font-weight: 650; }

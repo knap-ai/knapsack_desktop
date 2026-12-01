@@ -8,16 +8,21 @@ export default function EmailSyncNotice({
   error,
   busy,
   onRetry,
+  variant = 'all',
 }: {
   accounts?: EmailSyncAccount[]
   error?: string
   busy: boolean
   onRetry: () => void
+  variant?: 'all' | 'accounts' | 'warnings'
 }) {
   const failed = accounts.filter(account => account.state === ConnectionStates.FAILED)
+  const showAccounts = variant !== 'warnings' && accounts.length > 0
+  const showWarning = variant !== 'accounts' && Boolean(error || failed.length)
+  if (!showAccounts && !showWarning) return null
   return (
     <section className="email-sync-notice" aria-label="Email source status">
-      {accounts.length > 0 && (
+      {showAccounts && (
         <details>
           <summary>
             {accounts.length} saved {accounts.length === 1 ? 'inbox' : 'inboxes'}
@@ -41,7 +46,7 @@ export default function EmailSyncNotice({
           </ul>
         </details>
       )}
-      {(error || failed.length > 0) && (
+      {showWarning && (
         <div role="alert" className="email-sync-notice__warning">
           <p>
             {error ||
