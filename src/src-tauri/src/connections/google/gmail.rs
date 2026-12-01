@@ -235,6 +235,18 @@ pub async fn upsert_email_by_uid(
     is_deleted: Some(false),
     account_email: account_email.to_string(),
   };
+  // Retain booleans only, not raw provider headers or message content.
+  let labels = message.label_ids.as_deref().unwrap_or(&[]);
+  let junk = labels.iter().any(|label| label == "SPAM" || label == "TRASH");
+  let promotions = labels.iter().any(|label| label == "CATEGORY_PROMOTIONS");
+  let bulk = hashed_headers.contains_key("list-unsubscribe")
+    || hashed_headers.contains_key("list-id")
+    || hashed_headers.get("precedence").is_some_and(|value|
+      value.eq_ignore_ascii_case("bulk") || value.eq_ignore_ascii_case("list"));
+  if crate::clawd::loops::record_gmail_loop_signals(account_email, email_uid, junk, promotions, bulk).is_err() {
+    log::warn!("Could not retain local loop email classification metadata");
+  }
+
   let email_message_creation_response = email_message.create();
   if let Err(error) = email_message_creation_response {
     log::error!("Failed to create email message {:?}", error);
