@@ -31,6 +31,39 @@
     padding-top: 16px;
   }
 
+  &__toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    padding: 0 16px 8px;
+  }
+
+  &__tabs {
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  &__tools {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0;
+    max-width: 100%;
+    margin-left: auto;
+
+    .email-sync-notice {
+      margin: 4px 0 0;
+      overflow-wrap: anywhere;
+    }
+  }
+
+  &__content > .email-sync-notice {
+    margin-inline: 16px;
+  }
+
   &__emails {
     flex: 1;
     overflow-y: auto;
