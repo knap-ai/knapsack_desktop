@@ -1272,7 +1272,7 @@ mod loop_email {
     .count();
     let bulk =
       signals.bulk || lower.contains("unsubscribe") || lower.contains("manage your preferences");
-    let marketing = (signals.promotions && (bulk || promotional > 0)) || (bulk && promotional > 0);
+    let marketing = signals.promotions || (bulk && promotional > 0);
     if marketing
       && (!signals.direct_history
         || promotional >= 2
@@ -1295,7 +1295,7 @@ mod loop_email {
         "if you have any",
         "if interested",
         "if you are interested",
-        "let me know if",
+        "if this is of interest",
         "please do not reply",
         "do not reply",
         "no action required",
@@ -1312,6 +1312,8 @@ mod loop_email {
         "would you",
         "please",
         "action required",
+        "let me know",
+        "are you available",
       ]
       .iter()
       .any(|v| s.contains(v));
@@ -1327,6 +1329,8 @@ mod loop_email {
         "choose",
         "pay ",
         "availability",
+        "are you available",
+        "works for",
         "schedule",
       ]
       .iter()
@@ -1340,6 +1344,7 @@ mod loop_email {
         "provide",
         "confirm",
         "availability",
+        "are you available",
       ]
       .iter()
       .any(|v| s.contains(v));
@@ -1461,6 +1466,12 @@ mod loop_email {
       assert_eq!(f.action, Action::Reply);
       assert!(f.reason.contains("by Friday"));
       assert!(f.title.starts_with("Reply about"));
+      let f = classify(
+        &email("Let me know if Friday works for the review"),
+        Signals::default(),
+      ).unwrap();
+      assert_eq!(f.action, Action::Reply);
+      assert!(f.reason.contains("Friday works for the review"));
     }
     #[test]
     fn noreply_alone_does_not_hide_review_or_transactional_actions() {
