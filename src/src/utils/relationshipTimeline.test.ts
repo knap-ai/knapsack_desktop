@@ -50,15 +50,34 @@ it('orders by evidence date, leaves unknown dates last and suggests size without
   expect(story[1].significance).toBe('major')
   expect(story[2].date).toBeNull()
 })
-it('clusters exact same-week subjects and retains source identities across inboxes', () => {
+it('groups exact provider threads across weeks but never across inboxes or unrelated equal subjects', () => {
   const start = Date.UTC(2026, 10, 16) / 1000
+  const gmail = (id: number, date: number, account: string, thread: string) => ({
+    ...source(id, date, account),
+    url: `https://mail.google.com/mail/?authuser=${encodeURIComponent(account)}#all/${thread}`,
+  })
+  const same = 'Project kickoff'
+  const notes = {
+    ...doc(6, same),
+    sourceType: 'meeting',
+    summary: 'The team agreed to send the scope for review, not to approve it.',
+  }
   const story = buildRelationshipTimeline(
-    [doc(1, 'Project kickoff'), doc(2, 'Re: Project kickoff'), doc(3, 'Project kickoff')],
-    [source(1, start), source(2, start + 3600, 'b@example.test'), source(3, start + 8 * 86400)],
+    [doc(1, same), { ...doc(2, `Re: ${same}`), summary: 'A reply with a revised proposal.' }, doc(3, same), doc(4, same), doc(5, same), notes],
+    [
+      gmail(1, start, 'a@example.test', 'thread1'),
+      gmail(2, start + 8 * 86400, 'a@example.test', 'thread1'),
+      gmail(3, start + 3600, 'b@example.test', 'thread1'),
+      gmail(4, start + 3600, 'a@example.test', 'separate-thread'),
+      { ...source(5, start + 3600), kind: 'calendar' },
+      { ...source(6, start + 3600), kind: 'meeting' },
+    ],
   )
-  expect(story).toHaveLength(2)
-  expect(story[0].sources).toHaveLength(2)
-  expect(story[0].sources[1].evidence.account).toBe('b@example.test')
+  expect(story).toHaveLength(5)
+  const chapter = story.find(item => item.sources.some(item => item.document.id === 1))
+  expect(chapter?.sources.map(item => item.document.id)).toEqual([1, 2])
+  expect(chapter?.summary).toBe('A reply with a revised proposal.\nSaved summary')
+  expect(story.find(item => item.sources[0].document.id === 6)?.summary).toBe(notes.summary)
 })
 it('rejects executable or credential-bearing source links', () => {
   for (const value of [
