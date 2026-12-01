@@ -51,7 +51,6 @@ import { extractExternalEmails, extractInternalEmails, extractWorkDomains } from
 import { logError } from 'src/utils/errorHandling'
 import { KNFileType } from 'src/utils/KNSearchFilters'
 import KNAnalytics from 'src/utils/KNAnalytics'
-import { enterMeetingWindowLayout } from 'src/utils/meetingWindowLayout'
 import {
   initialMeetingChatLifecycle,
   meetingChatLauncherLabel,
@@ -286,10 +285,7 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
   const transcriptAvailable=currentRecordingMetadata?.transcriptAvailable ?? !!thread.savedTranscript
   const missingSavedMeetingNotes=hasVerifiedMissingMeetingNotes(currentRecordingMetadata,thread.id,userEmail || '',getProfileRevision())
   const isMeetingRecording = recordingHandlers.isRecording(thread.id)
-  useEffect(() => {
-    if (!isMeetingRecording) return
-    return enterMeetingWindowLayout()
-  }, [isMeetingRecording])
+  // Starting or stopping capture must not move, resize, or toggle fullscreen.
   const [isInitialLoading, setIsInitialLoading] = useState(true)
   const meetingDisplayDate = meetingDateLabel(meeting?.start)
   const initialLoadingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -353,15 +349,26 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
   const isAnyRecordingRef = useRef(recordingHandlers.isAnyRecording)
   isAnyRecordingRef.current = recordingHandlers.isAnyRecording
 
-  // The native recording pill is useful when Knapsack is in the background,
-  // but it must not float over the active recording's in-app meeting chat.
-  // A different meeting detail must never hide the global stop control.
+  // In the focused recording detail, use the in-app Stop control and leave
+  // the brief unobstructed. Restore the native pill on blur, including when
+  // meeting chat is open. Another meeting must not hide the global control.
   useEffect(() => {
-    const command = !recordingHandlers.isAnyRecording || (isMeetingRecording && isMeetingChatOpen)
-      ? 'hide_recording_indicator'
-      : 'restore_recording_indicator'
-    void invoke(command).catch(() => {})
-  }, [isMeetingChatOpen, isMeetingRecording, recordingHandlers.isAnyRecording])
+    const synchronize = (focused: boolean) => {
+      const command = !recordingHandlers.isAnyRecording || (isMeetingRecording && focused)
+        ? 'hide_recording_indicator'
+        : 'restore_recording_indicator'
+      void invoke(command).catch(() => {})
+    }
+    const onFocus = () => synchronize(true)
+    const onBlur = () => synchronize(false)
+    window.addEventListener('focus', onFocus)
+    window.addEventListener('blur', onBlur)
+    synchronize(document.hasFocus())
+    return () => {
+      window.removeEventListener('focus', onFocus)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [isMeetingRecording, recordingHandlers.isAnyRecording])
 
   // Recording belongs to the app-level provider and can outlive this detail.
   // Restore the stop control only on unmount, not on every chat toggle.
@@ -2422,11 +2429,13 @@ Be direct, specific, and concise. No filler text.`
           </div>
         )}
 
-        {/* Permission error banner */}
-        {isMeetingRecording && <div className="flex items-center gap-3 text-sm text-zinc-600 my-3">
-          <span>Microphone signal</span><meter min={0} max={1} value={Math.min(1, Math.sqrt(microphoneLevel))} aria-label="Live microphone signal" />
-          <span>{microphoneLevel > 0.001 ? 'Receiving sound' : 'Quiet — check Settings → Audio if speaking'}</span>
-        </div>}
+        {isMeetingRecording && (
+          <div className="flex w-fit items-center gap-2 my-2 text-xs text-zinc-500"
+            title="If you're speaking and the meter stays low, check Settings → Audio">
+            <span>Mic</span>
+            <meter className="w-12" min={0} max={1} value={Math.min(1, Math.sqrt(microphoneLevel))} aria-label="Live microphone signal" />
+          </div>
+        )}
         {notesReadError && <div role="alert" className="notetaker-note__retry"><span>{notesReadError}</span><button type="button" onClick={() => void fetchNotes()}>Retry loading notes</button></div>}
         {!isMeetingRecording && (wasRecorded || transcriptAvailable) && (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">

@@ -1872,7 +1872,8 @@ async fn stream_audio(
     sample_format => return Err(format!("Unsupported sample format '{sample_format}'")),
   };
 
-  stream
+  let input = super::input_stream::OwnedInput::new(stream);
+  input.stream()
     .play()
     .map_err(|e| format!("Failed to start audio stream: {}", e))?;
   let _ = startup_tx.send(Ok(()));
@@ -1932,7 +1933,11 @@ async fn stream_audio(
 
   }
 
-  drop(stream);
+  if let Err(error) = input.release() {
+    // Keep the captured transcript recoverable even if the device went away.
+    log::warn!("[recording] explicit microphone stop failed: {error}");
+  }
+  super::devices::update_microphone_level(&[]);
   // Only pre-cutoff samples remain. The shared counter also prevents the tail
   // from reusing chunk0 after the callback incremented its own captured copy.
   let tail = buffer.lock().unwrap().finish();

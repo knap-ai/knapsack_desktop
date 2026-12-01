@@ -82,14 +82,10 @@ test('follow-up drafts use meeting substance and exclude all of the user identit
   }
 })
 
-test('meeting selection keeps the current window size until recording starts', () => {
+test('meeting selection and recording transitions keep the current window size', () => {
   const notes = source('components/organisms/MeetingNotesMode/index.tsx')
   assert.match(notes, /const isMeetingRecording = recordingHandlers\.isRecording\(thread\.id\)/)
-  assert.match(
-    notes,
-    /useEffect\(\(\) => \{\s*if \(!isMeetingRecording\) return\s*return enterMeetingWindowLayout\(\)\s*\}, \[isMeetingRecording\]\)/,
-  )
-  assert.doesNotMatch(notes, /useEffect\(\(\) => enterMeetingWindowLayout\(\), \[\]\)/)
+  assert.doesNotMatch(notes, /enterMeetingWindowLayout|\.setFullscreen\s*\(|\.maximize\s*\(|\.setSize\s*\(|\.setPosition\s*\(/)
 })
 
 test('upcoming meetings produce a native reminder without requiring proactive mode', () => {
@@ -132,7 +128,9 @@ test('meeting chat handle resizes, toggles, and persists panel height', () => {
 test('inline meeting chat owns the visible recording surface', () => {
   const notes = source('components/organisms/MeetingNotesMode/index.tsx')
   const spotlight = source('../src-tauri/src/spotlight.rs')
-  assert.match(notes, /!recordingHandlers\.isAnyRecording \|\| \(isMeetingRecording && isMeetingChatOpen\)\s*\? 'hide_recording_indicator'\s*:\s*'restore_recording_indicator'/)
+  assert.match(notes, /!recordingHandlers\.isAnyRecording \|\| \(isMeetingRecording && focused\)\s*\? 'hide_recording_indicator'\s*:\s*'restore_recording_indicator'/)
+  assert.match(notes, /window.addEventListener\('focus', onFocus\)/)
+  assert.match(notes, /window.addEventListener\('blur', onBlur\)/)
   assert.match(notes, /recordingHandlers\.isAnyRecording/)
   assert.match(notes, /void invoke\(command\)\.catch\(\(\) => \{\}\)/)
   assert.match(notes, /if \(isAnyRecordingRef\.current\) \{\s*void invoke\('restore_recording_indicator'\)\.catch\(\(\) => \{\}\)/)
