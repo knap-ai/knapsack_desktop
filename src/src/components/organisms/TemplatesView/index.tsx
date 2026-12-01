@@ -133,6 +133,9 @@ const TemplatesView: React.FC<TemplatesViewProps> = ({
         </button>
       </div>
       <>
+        <p className="text-xs px-2 mt-2 text-ks-warm-grey-600">
+          This template applies the next time you generate notes. Choosing one won’t change saved notes.
+        </p>
         {selectionError && <p role="alert">{selectionError}</p>}
         {(selecting || busy) && (
           <p role="status" className="text-xs px-2 mt-2">

@@ -1,3 +1,4 @@
+import { rememberSavedMeetingTemplate } from 'src/utils/meetingTemplateProvenance'
 import { runNotesGenerationOnce } from 'src/utils/notesGenerationAdmission'
 import { bindNotesSave as bindProfileNotesSave, BoundNotesSave } from 'src/utils/notesSave'
 import { getProfileRevision, PROFILE_CHANGED_EVENT } from 'src/utils/profileScope'
@@ -288,6 +289,14 @@ Keep company names grounded in explicit evidence. Do not infer participant roles
                   setStreamingMarkdown(normalizedResponse);setSynthesisPhase('saving')
                   await saveNotes(threadId, normalizedResponse, generation)
                   generation.check()
+                  if (startingProfile?.uuid && startingProfile.email) {
+                    await rememberSavedMeetingTemplate(localStorage, {
+                      uuid: startingProfile.uuid,
+                      email: startingProfile.email,
+                      threadId,
+                    }, templatePrompt.key, normalizedResponse, () => current() && saveBinding.isCurrent())
+                    generation.check()
+                  }
                   // Rendering cannot prevent durable notes from being saved.
                   // A queued job may finish after its editor has been destroyed.
                   try {
