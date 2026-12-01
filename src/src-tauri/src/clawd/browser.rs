@@ -7907,6 +7907,8 @@ pub struct BrowserSearchQuery {
   pub count: Option<usize>,
   /// Use the isolated "openclaw" profile (default true).
   pub chrome: Option<bool>,
+  /// Restricted non-interactive mode: q must be a bare organization domain.
+  pub meeting_prep: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -8217,6 +8219,64 @@ fn is_ddg_bot_challenge_html(html: &str) -> bool {
     || lower.contains("name=\"challenge\"")
 }
 
+fn valid_meeting_prep_domain(domain: &str) -> bool {
+  let Some((name, tld)) = domain.split_once('.') else { return false; };
+  matches!(tld, "com" | "org" | "net" | "edu" | "gov" | "io" | "ai" | "co")
+    && (1..=63).contains(&name.len())
+    && !name.starts_with("xn--")
+    && !name.starts_with('-')
+    && !name.ends_with('-')
+    && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+    && !matches!(domain, "gmail.com" | "googlemail.com" | "yahoo.com" | "outlook.com" | "hotmail.com" | "icloud.com" | "live.com" | "me.com" | "mac.com" | "aol.com" | "msn.com" | "proton.me" | "protonmail.com" | "gmx.com" | "mail.com" | "fastmail.com" | "hey.com" | "qq.com" | "163.com" | "126.com" | "yandex.com")
+}
+
+async fn meeting_prep_public_search(domain: &str, count: usize) -> HttpResponse {
+  let response = |results: Vec<BrowserSearchResult>| HttpResponse::Ok().json(BrowserSearchResponse {
+    success: true,
+    message: None,
+    results,
+    provider: "meeting-prep-ddg".to_string(),
+  });
+  // Search is not covered by inference ZDR. Keep it entirely out of private mode.
+  if crate::privacy_mode::is_enabled() || !valid_meeting_prep_domain(domain) {
+    return HttpResponse::Forbidden().finish();
+  }
+  let Ok(client) = reqwest::Client::builder()
+    .timeout(std::time::Duration::from_secs(3))
+    .redirect(reqwest::redirect::Policy::none())
+    .user_agent("Mozilla/5.0")
+    .build() else { return response(vec![]); };
+  let query = format!("site:{domain}");
+  let Ok(mut page) = client.get("https://lite.duckduckgo.com/lite/")
+    .query(&[("q", query.as_str())]).send().await else { return response(vec![]); };
+  if !page.status().is_success() {
+    return response(vec![]);
+  }
+  let mut body = Vec::new();
+  loop {
+    match page.chunk().await {
+      Ok(Some(chunk)) if body.len() + chunk.len() <= 256 * 1024 => body.extend_from_slice(&chunk),
+      Ok(None) => break,
+      _ => return response(vec![]),
+    }
+  }
+  if crate::privacy_mode::is_enabled() {
+    return HttpResponse::Forbidden().finish();
+  }
+  let html = String::from_utf8_lossy(&body);
+  if is_ddg_bot_challenge_html(&html) {
+    return response(vec![]);
+  }
+  let mut results = parse_ddg_lite_html(&html, 8);
+  results.retain(|item| {
+    let Ok(url) = url::Url::parse(&item.url) else { return false; };
+    url.scheme() == "https" && url.port().is_none() && url.username().is_empty() && url.password().is_none()
+      && url.host_str().is_some_and(|host| host == domain || host.ends_with(&format!(".{domain}")))
+  });
+  results.truncate(count.min(2));
+  response(results)
+}
+
 /// Browser-based web search via CDP (DuckDuckGo Lite).
 ///
 /// `GET /api/clawd/browser/search?q=<query>[&count=5][&chrome=true]`
@@ -8232,6 +8292,9 @@ pub async fn browser_search(
   query: web::Query<BrowserSearchQuery>,
 ) -> impl Responder {
   let q = query.q.trim().to_string();
+  if query.meeting_prep == Some(true) {
+    return meeting_prep_public_search(&q, query.count.unwrap_or(2)).await;
+  }
   if q.is_empty() {
     return HttpResponse::BadRequest().json(BrowserSearchResponse {
       success: false,
@@ -8505,6 +8568,14 @@ pub async fn browser_search(
 #[cfg(test)]
 mod browser_search_tests {
   use super::*;
+
+  #[test]
+  fn meeting_prep_accepts_only_bare_org_domains() {
+    assert!(valid_meeting_prep_domain("example.com"));
+    for rejected in ["alice@example.com", "site:example.com private", "team.internal", "sub.example.com", "gmail.com", "127.0.0.1", "xn--test.com", "https://example.com"] {
+      assert!(!valid_meeting_prep_domain(rejected), "{rejected}");
+    }
+  }
 
   #[test]
   fn detects_ddg_bot_challenge_markup() {

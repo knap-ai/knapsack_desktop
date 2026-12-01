@@ -1,6 +1,16 @@
+import { briefPublicCitation } from './meetingPublicResearch'
 import { PROFILE_CHANGED_EVENT } from './profileScope'
 
-export type SavedMeetingBrief = { content: string; sources: string[]; savedAt: number }
+export type MeetingBriefCitation = { title: string; url: string }
+export type SavedMeetingBrief = { content: string; sources: string[]; publicSources?: MeetingBriefCitation[]; savedAt: number }
+
+function validPublicSources(raw: unknown): MeetingBriefCitation[] {
+  if (!Array.isArray(raw)) return []
+  return raw.slice(0, 4).flatMap(source => {
+    const url = typeof source?.url === 'string' ? briefPublicCitation(source.url) : null
+    return url && typeof source?.title === 'string' ? [{ url, title: source.title.slice(0, 120) }] : []
+  })
+}
 const PREFIX = 'kn-meeting-brief-v1:'
 const invalidated = new Set<string>()
 const displayRevisions = new Map<string, number>()
@@ -40,8 +50,10 @@ export function readMeetingBrief(
       Array.isArray(value.sources) &&
       value.sources.every((s: unknown) => typeof s === 'string') &&
       Number.isFinite(value.savedAt)
-    )
-      return value
+    ) {
+      const publicSources = validPublicSources(value.publicSources)
+      return { content: value.content, sources: value.sources, savedAt: value.savedAt, ...(publicSources.length ? { publicSources } : {}) }
+    }
   } catch {
     /* Unavailable cache does not change authority. */
   }
@@ -129,13 +141,14 @@ function newFlight(key: string, displayKey?: string) {
     promise,
     signal: controller.signal,
     fail,
-    complete(value: { content: string; sources: string[] }) {
+    complete(value: Omit<SavedMeetingBrief, 'savedAt'>) {
       if (settled || controller.signal.aborted || authority !== originAuthority) return
       if (!value.content.trim() || value.content.length > 50000) {
         fail(new Error('No complete brief was returned.'))
         return
       }
-      const saved = { ...value, sources: value.sources.slice(0, 20), savedAt: Date.now() }
+      const publicSources = validPublicSources(value.publicSources)
+      const saved = { content: value.content, sources: value.sources.slice(0, 20), ...(publicSources.length ? { publicSources } : {}), savedAt: Date.now() }
       try {
         persistBrief(key, saved)
       } catch {

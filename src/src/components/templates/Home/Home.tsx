@@ -1,3 +1,4 @@
+import { useScheduledMeetingBriefs } from 'src/hooks/useScheduledMeetingBriefs'
 import { useMailSenders } from 'src/hooks/useMailSenders'
 import { ACCOUNT_CONTINUITY_ENABLED } from 'src/utils/releaseCapabilities'
 import PrivacyModeControl from 'src/components/organisms/PrivacyModeControl'
@@ -225,6 +226,11 @@ function Home({
     [connections, userEmail],
   )
   const userName = useMemo(() => auth.profile?.name ?? '', [auth.profile])
+  useScheduledMeetingBriefs({
+    feedContent: feed.feedContent,
+    userEmail, userEmails, userName, addToLLMQueue,
+    paused: isAnyRecording,
+  })
   const mailSenders = useMailSenders(connections, userEmail, !!feed.composedEmailDraft)
   const nativeEmailConnected = useMemo(
     () =>
