@@ -31,6 +31,10 @@ zeroize = "1.8"
 ring = "=0.17.14"
 tempfile = "=3.10.1"
 walkdir = "=2.5.0"
+regex = "=1.11.1"
+mailparse = "=0.15.0"
+html2text = "=0.12.6"
+rusqlite = { version = "=0.32.1", features = ["bundled"] }
 '''.replace('CORE_PATH', json.dumps(str(root / 'state-backup-core')))
     (test / "Cargo.toml").write_text(manifest)
     source = (root / 'src-tauri/src/state_backup_experimental.rs').read_text()
@@ -75,7 +79,13 @@ mod tauri {
   pub mod api { pub mod shell { pub fn open(_: &(), _: impl AsRef<str>, _: Option<()>) -> Result<(), &'static str> { Err("No browser access in fixtures") } } }
   pub mod async_runtime { pub fn spawn<F>(future: F) where F: std::future::Future<Output=()> + Send + 'static { tokio::spawn(future); } }
 }
-mod db { pub mod models {
+mod db {
+  pub mod db {
+    pub fn get_db_conn() -> rusqlite::Connection {
+      rusqlite::Connection::open_in_memory().expect("isolated adapter fixture database")
+    }
+  }
+  pub mod models {
   pub mod email {
     #[derive(Debug, Clone)] pub struct Email {
       pub id: Option<u64>, pub email_uid: String, pub thread_id: Option<String>, pub subject: String,
@@ -83,7 +93,11 @@ mod db { pub mod models {
       pub is_starred: Option<bool>, pub is_read: Option<bool>, pub is_archived: Option<bool>,
       pub is_deleted: Option<bool>, pub account_email: String,
     }
-    impl Email { pub fn get_recent_emails(_:usize)->Vec<Self>{vec![]} pub fn find_goal_evidence(_:usize)->Result<Vec<Self>,String>{Ok(vec![])} }
+    impl Email {
+      pub fn get_recent_emails(_:usize)->Vec<Self>{vec![]}
+      pub fn find_goal_evidence(_:usize)->Result<Vec<Self>,String>{Ok(vec![])}
+      pub fn find_by_uid_and_account(_uid:&str, _account:&str)->Result<Option<Self>,String>{Ok(None)}
+    }
   }
   pub mod drive_document {
     pub struct DriveDocument { pub filename:String, pub summary:String, pub url:String, pub drive_id:String, pub account_email:String, pub date_modified:u64 }
