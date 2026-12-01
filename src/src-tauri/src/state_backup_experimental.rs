@@ -1019,6 +1019,8 @@ pub async fn kn_state_backup_restore(
   if !confirm_replace {
     return Err("Confirm replacement-device restore first".into());
   }
+  // Invalidate before any restore side effects; restored state grants no People authority.
+  let _people_transition = crate::connections::people_session_fence::begin_transition();
   let mut s = initialized()?;
   let token = access_token(&app_handle).await?;
   let account = account_for(&token).await?;

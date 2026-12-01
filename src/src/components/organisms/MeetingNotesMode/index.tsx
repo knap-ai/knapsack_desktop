@@ -1,4 +1,6 @@
 import RecoveredCopy from './RecoveredCopy'
+import { MeetingPeopleAddButton, useMeetingPeopleActions } from './MeetingPeopleActions'
+import { exactMeetingPeopleLocator } from 'src/api/meetingPeopleActions'
 import { classifyMeetingNotesRead, hasVerifiedMissingMeetingNotes } from './meetingNotesReadAdmission'
 import MeetingPublicResearch from 'src/components/molecules/MeetingPublicResearch'
 import { publicPrepEvidence, type PublicPrepSource } from 'src/utils/meetingPublicResearch'
@@ -674,6 +676,9 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
   const [suggestedCalendarEvent, setSuggestedCalendarEvent] = useState<Meeting | null>(null)
   const [showCalendarPicker, setShowCalendarPicker] = useState(false)
   const [showAttendeePicker, setShowAttendeePicker] = useState(false)
+  const meetingPeopleActions = useMeetingPeopleActions(
+    showAttendeePicker, exactMeetingPeopleLocator(thread.id, feedItemId, Number(meeting?.id), meeting?.start), userEmail,
+  )
   const calendarPickerRef = useRef<HTMLDivElement>(null)
   const attendeePickerRef = useRef<HTMLDivElement>(null)
 
@@ -2151,15 +2156,18 @@ Be direct, specific, and concise. No filler text.`
                         <div className="notetaker-note__attendees-list">
                           {meeting.participants.map((participant, index) => {
                             const label = getAttendeeLabel(participant)
-                            const workspace = personWorkspaces[participant.email?.toLowerCase()]
+                            const workspace = meetingPeopleActions.known(participant.email)
+                              ? undefined : personWorkspaces[participant.email?.toLowerCase()]
+                            const savedByThisAccount = meetingPeopleActions.saved(participant.email)
+                            const canAdd = meetingPeopleActions.eligible(participant.email)
                             return (
+                              <div className="flex items-center" key={`${participant.email}-${index}`}>
                               <button
-                                key={`${participant.email}-${index}`}
                                 type="button"
-                                className={`notetaker-note__attendee-row ${workspace ? '' : 'notetaker-note__attendee-row--disabled'}`}
+                                className={`notetaker-note__attendee-row flex-1 min-w-0 ${workspace ? '' : 'notetaker-note__attendee-row--disabled'}`}
                                 onClick={() => handleAttendeeSelect(participant)}
                                 disabled={!workspace || !onLibraryWorkspaceOpen}
-                                title={workspace ? `Open ${label}'s library record` : 'No library entry yet'}
+                                title={workspace ? `Open ${label}'s library record` : savedByThisAccount || canAdd ? undefined : 'No library entry yet'}
                               >
                                 <span className="notetaker-note__attendee-row-avatar">
                                   {getAttendeeInitials(participant)}
@@ -2169,9 +2177,11 @@ Be direct, specific, and concise. No filler text.`
                                   <span className="notetaker-note__attendee-row-email">{participant.email}</span>
                                 </span>
                                 <span className="notetaker-note__attendee-row-action">
-                                  {workspace ? 'Open' : 'No entry'}
+                                  {workspace ? 'Open' : savedByThisAccount ? 'Saved' : canAdd ? '' : 'No entry'}
                                 </span>
                               </button>
+                              <MeetingPeopleAddButton email={participant.email} label={label} actions={meetingPeopleActions} />
+                              </div>
                             )
                           })}
                         </div>
