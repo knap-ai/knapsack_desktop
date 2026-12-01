@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { previewMeetingPeople, saveMeetingPerson } from 'src/api/meetingPeopleActions'
 import type { MeetingPeopleLocator, MeetingPeoplePreview } from 'src/api/meetingPeopleActions'
 import { getProfileRevision, PROFILE_CHANGED_EVENT } from 'src/utils/profileScope'

@@ -41,6 +41,10 @@ walkdir = "=2.5.0"
     source = source.replace('#[path = "state_backup_imessage_delivery.rs"]\npub(crate) mod imessage_delivery;', '')
     source = source.replace('  imessage_delivery::suspend();', '')
     (test / "src/adapter.rs").write_text(source)
+    # Restore invalidates real pending People work. Compile the exact fence
+    # used by the app, including its own tests; never substitute a no-op.
+    fence = root / "src-tauri/src/connections/people_session_fence.rs"
+    (test / "src/people_session_fence.rs").write_bytes(fence.read_bytes())
     identity = (root / 'src-tauri/src/state_backup_identity.rs').read_text()
     identity = '\n'.join(line for line in identity.splitlines() if not line.startswith('//!'))
     (test / 'src/state_backup_identity.rs').write_text(identity)
@@ -62,6 +66,8 @@ walkdir = "=2.5.0"
     assert helper.count('fn ') == 1 and 'reqwest' not in helper and 'async ' not in helper
     (test / 'src/account_sign_in.rs').write_text(helper)
     (test / "src/lib.rs").write_text('''
+pub(crate) mod people_session_fence;
+mod connections { pub(crate) use crate::people_session_fence; }
 mod tauri {
   #[derive(Clone)] pub struct AppHandle;
   pub trait Manager { fn shell_scope(&self) {} }
