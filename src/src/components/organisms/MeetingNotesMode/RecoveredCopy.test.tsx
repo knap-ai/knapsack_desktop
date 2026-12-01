@@ -150,7 +150,7 @@ function fixture(missingSavedNotes = false) {
   return { jobs, queue, ui }
 }
 async function open() {
-  fireEvent.click(screen.getByRole('button', { name: 'Recovered notes · Desktop only' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Recovery options' }))
   await screen.findByRole('button', { name: 'Preview recovered notes' })
 }
 async function generate(f: ReturnType<typeof fixture>) {
@@ -332,14 +332,14 @@ it('native source conflict requires a fresh preview rather than claiming a save'
 it('after reopening a transcript-only meeting, explicitly previews one job and saves a separate copy', async () => {
   state.sourceMissing = true
   const first = fixture(true)
-  expect(screen.getByRole('button', { name: 'Create notes from saved transcript' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Recovery options' })).toBeTruthy()
   expect(first.queue).not.toHaveBeenCalled()
   first.ui.unmount()
 
   const reopened = fixture(true)
-  expect(screen.getByText(/Transcript saved. No original notes are saved/)).toBeTruthy()
+  expect(screen.queryByText(/Original notes and transcript stay unchanged/)).toBeNull()
   expect(reopened.queue).not.toHaveBeenCalled()
-  fireEvent.click(screen.getByRole('button', { name: 'Create notes from saved transcript' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Recovery options' }))
   await screen.findByRole('button', { name: 'Preview recovered notes' })
   expect(reopened.queue).not.toHaveBeenCalled()
   await generate(reopened)
@@ -358,7 +358,7 @@ it('after reopening a transcript-only meeting, explicitly previews one job and s
   reopened.ui.unmount()
 
   const third = fixture(true)
-  fireEvent.click(screen.getByRole('button', { name: 'Create notes from saved transcript' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Recovery options' }))
   await screen.findByText(body)
   expect(third.queue).not.toHaveBeenCalled()
   expect(state.copies).toHaveLength(1)
