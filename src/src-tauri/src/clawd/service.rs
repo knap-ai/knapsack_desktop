@@ -16786,6 +16786,9 @@ async fn exchange_and_store_knapsack_code(
   if crate::qa_launch::is_synthetic_build() { return Err(crate::qa_api::ISOLATED_MESSAGE.to_string()); }
   let api_base = option_env!("VITE_KN_API_SERVER").unwrap_or("https://api.knapsack.ai");
   let client = reqwest::Client::new();
+  // Invalidate pending People work before a native sign-in can change the account.
+  // A legacy response (including success) does not establish People authority.
+  let _people_transition = crate::connections::people_session_fence::begin_transition();
   let sign_in = exchange_knapsack_code(&client, api_base, code).await?;
 
   let mut tokens = load_or_create_tokens(app_handle).map_err(|e| {
@@ -16858,6 +16861,7 @@ pub async fn knapsack_disconnect(app_handle: web::Data<tauri::AppHandle>) -> imp
     }
   };
 
+  let _people_transition = crate::connections::people_session_fence::begin_transition();
   crate::state_backup::suspend_on_account_change();
   tokens.knapsack_access_token = None;
   tokens.knapsack_refresh_token = None;

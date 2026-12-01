@@ -49,7 +49,7 @@ tokio-retry = "0.3"
 flume = "=0.11.0"
 qdrant-client = "=1.8.0"
 tracing = "=0.1.40"
-uuid = {version = "1.8.0", features = ["v4", "v5"] }
+uuid = {version = "1.8.0", features = ["v4", "v5", "serde"] }
 rand = "=0.8.5"
 thiserror = "=2.0.3"
 env_logger = "=0.11.3"
@@ -139,3 +139,5 @@ custom-protocol = [ "tauri/custom-protocol" ]
 full = []
 limited = []
 profiling = ["console-subscriber"]
+# Dormant People integration; excluded from default builds and has no live route registration.
+people-device-candidate = []

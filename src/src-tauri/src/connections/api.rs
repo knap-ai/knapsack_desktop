@@ -235,6 +235,7 @@ async fn signout(
   semantic_service: Data<Arc<Mutex<Option<SemanticService>>>>,
   connections_data: Data<Arc<Mutex<ConnectionsData>>>,
 ) -> impl Responder {
+  let _people_transition = super::people_session_fence::begin_transition();
   if let Some(service) = &*semantic_service.lock().await {
     service.clear_queue().await;
   }
