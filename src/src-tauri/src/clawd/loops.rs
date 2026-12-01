@@ -1148,20 +1148,23 @@ mod tests {
       is_deleted: Some(false),
       account_email: "mark@example.com".to_string(),
     };
-    assert!(email_needs_response(&base).unwrap() > 0.8);
+    let finding = loop_email::classify(&base, loop_email::Signals::default()).unwrap();
+    assert_eq!(finding.action, loop_email::Action::Reply);
+    assert!(finding.confidence > 0.8);
+    assert!(finding.reason.contains("review and let me know"));
 
     let outbound = Email {
       sender: "Mark <mark@example.com>".to_string(),
       ..base.clone()
     };
-    assert_eq!(email_needs_response(&outbound), None);
+    assert!(loop_email::classify(&outbound, loop_email::Signals::default()).is_none());
 
     let newsletter = Email {
       body: "Your weekly news digest".to_string(),
       subject: "Newsletter".to_string(),
       ..base
     };
-    assert_eq!(email_needs_response(&newsletter), None);
+    assert!(loop_email::classify(&newsletter, loop_email::Signals::default()).is_none());
   }
 }
 
