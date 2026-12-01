@@ -20,13 +20,14 @@ export class NotesGeneration {
   readonly controller = new AbortController()
   readonly signal = this.controller.signal
   private timer: ReturnType<typeof setTimeout>
-  constructor(readonly threadId: number) {
+  constructor(readonly threadId: number, private readonly sourceCurrent?: () => boolean) {
     generations.get(threadId)?.cancel(new Error('Note generation replaced by a newer attempt.'))
     generations.set(threadId, this)
     this.timer = setTimeout(() => this.cancel(new Error('Note generation timed out. Your transcript is saved. Retry notes.')), NOTES_GENERATION_DEADLINE_MS)
   }
   current() { return generations.get(this.threadId) === this && !this.signal.aborted }
   check() {
+    if (this.sourceCurrent && !this.sourceCurrent()) throw new Error('Notes changed during generation. Your edits were kept.')
     if (!this.current()) throw this.signal.reason || new Error('Note generation is no longer current.')
   }
   cancel(error: Error) { this.controller.abort(error) }

@@ -1,4 +1,5 @@
 import RecoveredCopy from './RecoveredCopy'
+import { finalizedNotesHandoff } from './finalizedNotesHandoff'
 import { MeetingPeopleAddButton, useMeetingPeopleActions } from './MeetingPeopleActions'
 import { exactMeetingPeopleLocator } from 'src/api/meetingPeopleActions'
 import { classifyMeetingNotesRead, hasVerifiedMissingMeetingNotes } from './meetingNotesReadAdmission'
@@ -1016,7 +1017,8 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
       }),
     ],
     onUpdate: ({ editor }) => {
-      notesHydrationRevision.current++
+      const renderingSaved = isRenderingSavedGeneration()
+      if (!renderingSaved) notesHydrationRevision.current++
       const htmlContent = editor.getHTML()
       // Preserve serializer escapes: removing \| corrupts table columns.
       const markdownContent = editor.storage.markdown.getMarkdown()
@@ -1025,6 +1027,9 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
       setContent(htmlContent)
       setNotesMarkdown(markdownContent)
       setMarkdown(markdownContent)
+      // The generation already received a durable write acknowledgement.
+      // A Tiptap update for rendering must not enqueue a second note write.
+      if (renderingSaved) return
       localStorage.setItem(`meeting-notes-draft:${thread.id}`, markdownContent)
       setSaveState('Saving…')
 
@@ -1077,6 +1082,7 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
     dismissRetryPreview,
     saveNotes,
     bindNotesSave,
+    isRenderingSavedGeneration,
     setContent,
     setMarkdown,
   } =
@@ -1456,7 +1462,7 @@ Treat supplied email, Slack, Drive, and prior-meeting documents as the evidence 
     return {}
   }
 
-  const fetchNotes = async (signal?: AbortSignal, failClosed = false): Promise<string | null> => {
+  const fetchNotes = async (signal?: AbortSignal, failClosed = false, requireMissing = false): Promise<string | null> => {
     const requestedThreadId = thread.id
     // A post-stop source read supplies the queue; it does not own editor hydration.
     const ticket = failClosed ? null : ++notesReadTicket.current
@@ -1481,6 +1487,9 @@ Treat supplied email, Slack, Drive, and prior-meeting documents as the evidence 
       const draft=localStorage.getItem(`meeting-notes-draft:${requestedThreadId}`)
       const notesExist=data.data.exists
       if (outcome === 'read-for-synthesis') {
+        if (requireMissing && (notesExist || data.data.recording?.transcriptAvailable !== true)) {
+          throw new Error('Notes or transcript changed. Reopen this meeting before retrying.')
+        }
         return draft ?? (notesExist ? normalizeMeetingNotesMarkdown(data.data.notes || '') : null)
       }
       {
@@ -1662,6 +1671,15 @@ Treat supplied email, Slack, Drive, and prior-meeting documents as the evidence 
         saveTranscript,
         meeting,
         eventId,
+        activeSpellingUser && userEmail
+          ? () => {
+              if (getProfileRevision() === stopProfileRevision) {
+                finalizedNotesHandoff.confirmed(stopThreadId, {
+                  uuid: activeSpellingUser, email: userEmail, profileRevision: stopProfileRevision,
+                })
+              }
+            }
+          : undefined,
       )
     } catch (err: any) {
       const msg: string = err?.message || ''
@@ -1698,9 +1716,96 @@ Treat supplied email, Slack, Drive, and prior-meeting documents as the evidence 
     }
   }
 
+  const finalizedReceipt = React.useSyncExternalStore(
+    finalizedNotesHandoff.subscribe,
+    () => finalizedNotesHandoff.peek(thread.id),
+  )
+  const [retryingNotesThread, setRetryingNotesThread] = useState<number | null>(null)
+  const [notesHandoffError, setNotesHandoffError] = useState<{ threadId: number; text: string } | null>(null)
+  const normalRetryFlight = useRef<symbol | null>(null)
+  const retryNormalNotes = async () => {
+    if (!missingSavedMeetingNotes || normalRetryFlight.current || isLLMLoading || recordingHandlers.isLoadingNotes(thread.id) || finalizedNotesHandoff.peek(thread.id)) return
+    const flight = Symbol()
+    normalRetryFlight.current = flight
+    const id = thread.id
+    const epoch = notesViewEpoch.current
+    const scopeRevision = getProfileRevision()
+    const viewCurrent = () => activeNotesThreadIdRef.current === id &&
+      notesViewEpoch.current === epoch && getProfileRevision() === scopeRevision
+    setNotesHandoffError(null)
+    setRetryingNotesThread(id)
+    const draftKey = `meeting-notes-draft:${id}`
+    try {
+      const draft = await fetchNotes(undefined, true, true)
+      if (!viewCurrent()) return
+      const editRevision = notesHydrationRevision.current
+      const sourceCurrent = () => viewCurrent() && notesHydrationRevision.current === editRevision
+      await synthesizeContent(id, draft ?? '', meeting, 'save', sourceCurrent)
+      if (sourceCurrent() && draft !== null && localStorage.getItem(draftKey) === draft) {
+        localStorage.removeItem(draftKey)
+        setSaveState('Saved')
+      }
+    } catch {
+      if (viewCurrent()) setNotesHandoffError({ threadId: id, text: 'Couldn’t save notes. Your transcript and edits are still available.' })
+    } finally {
+      if (normalRetryFlight.current === flight) {
+        normalRetryFlight.current = null
+        setRetryingNotesThread(null)
+      }
+      if (viewCurrent()) void fetchNotes()
+    }
+  }
+
+  useEffect(() => {
+    const clear = () => setNotesHandoffError(null)
+    window.addEventListener(PROFILE_CHANGED_EVENT, clear)
+    return () => window.removeEventListener(PROFILE_CHANGED_EVENT, clear)
+  }, [])
+  useEffect(() => {
+    if (!finalizedReceipt || !userEmail || !activeSpellingUser ||
+        finalizedReceipt.uuid !== activeSpellingUser ||
+        finalizedReceipt.email !== userEmail.toLowerCase() ||
+        finalizedReceipt.profileRevision !== getProfileRevision()) return
+    let disposed = false
+    const id = thread.id
+    const epoch = notesViewEpoch.current
+    const bound = () => activeNotesThreadIdRef.current === id &&
+      notesViewEpoch.current === epoch && getProfileRevision() === finalizedReceipt.profileRevision
+    const run = async () => {
+      const draftKey = `meeting-notes-draft:${id}`
+      try {
+        await debouncedSave.flush()
+        if (disposed || !bound()) return
+        const draft = await fetchNotes(undefined, true)
+        // Keep the confirmed receipt if a view left while reading manual notes.
+        if (disposed || !bound() || !finalizedNotesHandoff.claim(finalizedReceipt, finalizedReceipt)) return
+        const editRevision = notesHydrationRevision.current
+        const sourceCurrent = () => bound() && notesHydrationRevision.current === editRevision
+        await recordingHandlers.generateNotes(id, async (threadId, notes, context) => {
+          await synthesizeContent(threadId, notes, context, 'save', sourceCurrent)
+          if (sourceCurrent() && draft !== null && localStorage.getItem(draftKey) === draft) {
+            localStorage.removeItem(draftKey)
+            setSaveState('Saved')
+          }
+        }, saveNotes, draft ?? notesMarkdown, meeting)
+      } catch {
+        if (!disposed && bound()) {
+          finalizedNotesHandoff.claim(finalizedReceipt, finalizedReceipt)
+          setNotesHandoffError({ threadId: id, text: 'Couldn’t prepare notes. Your transcript and edits are still available.' })
+        }
+      } finally {
+        if (bound()) void fetchNotes()
+      }
+    }
+    void run()
+    return () => { disposed = true }
+    // A confirmed Stop follows the bound meeting, not incidental rerenders.
+  }, [finalizedReceipt, thread.id, userEmail, activeSpellingUser])
+
   const isSynthesizing = useCallback(() => {
-    return recordingHandlers.isLoadingNotes(thread.id) || isLLMLoading
-  }, [recordingHandlers, thread.id, isLLMLoading])
+    return recordingHandlers.isLoadingNotes(thread.id) || isLLMLoading ||
+      !!finalizedReceipt || retryingNotesThread === thread.id
+  }, [recordingHandlers, thread.id, isLLMLoading, finalizedReceipt, retryingNotesThread])
 
   const isEndingMeetingState = isEndingMeeting || (
     recordingHandlers.isLoadingNotes(thread.id) && !recordingHandlers.isRecording(thread.id) && !wasRecorded
@@ -2323,7 +2428,24 @@ Be direct, specific, and concise. No filler text.`
           <span>{microphoneLevel > 0.001 ? 'Receiving sound' : 'Quiet — check Settings → Audio if speaking'}</span>
         </div>}
         {notesReadError && <div role="alert" className="notetaker-note__retry"><span>{notesReadError}</span><button type="button" onClick={() => void fetchNotes()}>Retry loading notes</button></div>}
-        {!isMeetingRecording && (wasRecorded || transcriptAvailable) && <RecoveredCopy key={`${thread.id}:${userEmail}`} threadId={thread.id} accountEmail={userEmail || ''} missingSavedNotes={!notesReadError && missingSavedMeetingNotes} manualDraft={notesMarkdown} disabled={notesSynthesisActive} queue={addToLLMQueue} />}
+        {!isMeetingRecording && (wasRecorded || transcriptAvailable) && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+            {!notesReadError && missingSavedMeetingNotes && (
+              <button type="button" className="notetaker-note__retry-button"
+                disabled={notesSynthesisActive || !!finalizedReceipt || retryingNotesThread === thread.id}
+                onClick={() => void retryNormalNotes()}>
+                {retryingNotesThread === thread.id ? 'Retrying…' : 'Retry notes'}
+              </button>
+            )}
+            <RecoveredCopy key={`${thread.id}:${userEmail}`} threadId={thread.id} accountEmail={userEmail || ''}
+              missingSavedNotes={!notesReadError && missingSavedMeetingNotes} manualDraft={notesMarkdown}
+              disabled={notesSynthesisActive || !!finalizedReceipt || retryingNotesThread === thread.id} queue={addToLLMQueue} />
+          </div>
+        )}
+        {notesHandoffError?.threadId === thread.id
+          ? <p role="status" className="text-xs">{notesHandoffError.text}</p>
+          : missingSavedMeetingNotes && synthesisError && errorThreadId === thread.id &&
+            <p role="status" className="text-xs">Notes didn’t save. Your transcript is still available.</p>}
         <SavedAudioRecovery pendingAudio={pendingAudio} transcriptionError={transcriptionError} setTranscriptionError={setTranscriptionError} reconnecting={reconnecting} reconnectTranscription={reconnectTranscription} />
         {permissionError && !recordingHandlers.isRecording(thread.id) && (
           <div className="notetaker-note__permission-error">
@@ -2521,7 +2643,7 @@ Be direct, specific, and concise. No filler text.`
           </div>
         )}
 
-        {synthesisError && errorThreadId === thread.id && !isSynthesizing() && (
+        {synthesisError && errorThreadId === thread.id && !isSynthesizing() && !missingSavedMeetingNotes && (
           <NotesGenerationRetry error={synthesisError} onRetry={previewRetryNotes} />
         )}
 
