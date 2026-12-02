@@ -105,9 +105,9 @@ final class MeetingListViewModel: ObservableObject {
 
   private let api: MobileAPI
 
-  init(api: MobileAPI = .shared) {
-    self.api = api
-    self.serverURLText = Self.initialServerURLText(for: api)
+  init(api: MobileAPI? = nil) {
+    self.api = api ?? .shared
+    self.serverURLText = Self.initialServerURLText(for: self.api)
     let storedTimestamp = UserDefaults.standard.double(forKey: lastSuccessfulSyncStoreKey)
     self.lastSuccessfulSyncAt = storedTimestamp > 0 ? Date(timeIntervalSince1970: storedTimestamp) : nil
   }
@@ -128,6 +128,30 @@ final class MeetingListViewModel: ObservableObject {
     return .setupRequired
   }
 
+  var isSignedOut: Bool { api.isSignedOut }
+
+  func signOutFromPhone() {
+    api.signOutFromPhone()
+  }
+
+  func linkSelectedDesktop(_ desktop: DiscoveredDesktop? = nil) async {
+    guard !isConnectingToDesktop else { return }
+    guard let url = desktop?.url ?? normalizedServerURL(from: serverURLText),
+          !Self.shouldRejectLoopbackURL(url) else {
+      errorMessage = "Choose a nearby Mac or enter its local address."
+      return
+    }
+    isConnectingToDesktop = true
+    defer { isConnectingToDesktop = false }
+    do {
+      session = try await api.linkAfterSignOut(to: url, pairingToken: desktop?.pairingToken)
+      serverURLText = url.absoluteString
+      await refresh()
+    } catch {
+      errorMessage = friendlyMessage(for: error)
+    }
+  }
+
   var currentMeetingID: UInt64? {
     selectedMeeting?.id
   }
@@ -146,11 +170,11 @@ final class MeetingListViewModel: ObservableObject {
     }
 
     do {
-      async let sessionTask = api.getSession()
+      session = try await api.getSession()
+      guard session?.linked == true, !api.isSignedOut else { return }
       async let calendarTask = api.listCalendarEvents()
       async let meetingsTask = api.listMeetings()
       async let chatsTask = api.listChats()
-      session = try await sessionTask
       calendarEvents = try await calendarTask
       meetings = try await meetingsTask
       chats = try await chatsTask
@@ -425,6 +449,10 @@ final class MeetingListViewModel: ObservableObject {
         errorMessage = "Use your Mac's local network address here, not 127.0.0.1."
         return
       }
+      if session?.profile != nil && api.baseURL != url {
+        errorMessage = "Sign out on this iPhone before choosing a different Mac."
+        return
+      }
       serverURLText = url.absoluteString
       api.baseURL = url
       statusMessage = "Saved server URL."
@@ -445,6 +473,10 @@ final class MeetingListViewModel: ObservableObject {
       return
     }
 
+    if session?.profile != nil && api.baseURL != url {
+      errorMessage = "Sign out on this iPhone before choosing a different Mac."
+      return
+    }
     isConnectingToDesktop = true
     serverURLText = url.absoluteString
     api.baseURL = url
@@ -469,8 +501,9 @@ final class MeetingListViewModel: ObservableObject {
   }
 
   func adoptDiscoveredDesktop(_ desktop: DiscoveredDesktop?) async {
-    guard let desktop else { return }
+    guard !api.isSignedOut, let desktop else { return }
 
+    if session?.profile != nil, api.baseURL != desktop.url { return }
     if serverURLText != desktop.url.absoluteString {
       serverURLText = desktop.url.absoluteString
       statusMessage = "Found \(desktop.name) nearby."
@@ -491,10 +524,11 @@ final class MeetingListViewModel: ObservableObject {
   }
 
   var shouldWaitForDesktopLink: Bool {
+    if api.isSignedOut { return true }
 #if targetEnvironment(simulator)
-    false
+    return false
 #else
-    !api.hasPersistedBaseURL || MobileAPI.isLoopbackURL(api.baseURL)
+    return !api.hasPersistedBaseURL || MobileAPI.isLoopbackURL(api.baseURL)
 #endif
   }
 

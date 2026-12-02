@@ -47,6 +47,7 @@ struct ContentView: View {
   @State private var selectedPane: DesktopPane = .notes
   @State private var noteDetailMode: NoteDetailMode = .read
   @State private var isShowingSettings = false
+  @State private var confirmPhoneSignOut = false
   @State private var presentedMeeting: MobileMeetingDetail?
   @State private var presentedChat: MobileChatDetail?
   @State private var presentedManagedAgent: MobileManagedAgent?
@@ -87,6 +88,12 @@ struct ContentView: View {
             watchComplicationCard
           }
           .padding()
+        }
+        .confirmationDialog("Sign out on this iPhone?", isPresented: $confirmPhoneSignOut) {
+          Button("Sign Out", role: .destructive) { viewModel.signOutFromPhone() }
+          Button("Cancel", role: .cancel) {}
+        } message: {
+          Text("This won’t sign you out of your Mac. To switch accounts, sign in as the other account on a Mac and choose that Mac again.")
         }
         .background(Color.white.ignoresSafeArea())
         .toolbar {
@@ -1272,7 +1279,25 @@ struct ContentView: View {
           .foregroundStyle(KnapsackBrand.slate)
       }
 
-      if let desktop = discovery.preferredDesktop, viewModel.session?.linked != true {
+      if viewModel.isSignedOut {
+        Text("Signed out on this iPhone. Choose a Mac signed in to the account you want to use.")
+          .font(KnapsackBrand.inter(13))
+        ForEach(discovery.desktops) { desktop in
+          Button("Connect to \(desktop.name)") {
+            Task {
+              await viewModel.linkSelectedDesktop(desktop)
+            }
+          }
+          .disabled(viewModel.isConnectingToDesktop)
+        }
+      } else if viewModel.session?.linked == true || viewModel.session?.profile != nil {
+        Button("Sign Out or Switch Account", role: .destructive) {
+          confirmPhoneSignOut = true
+        }
+        .disabled(recorder.isRecording || activeRecordingMeetingID != nil)
+      }
+
+      if let desktop = discovery.preferredDesktop, !viewModel.isSignedOut, viewModel.session?.linked != true {
         VStack(alignment: .leading, spacing: 8) {
           Text("Nearby desktop")
             .font(KnapsackBrand.inter(12, weight: .semibold))
@@ -1335,7 +1360,13 @@ struct ContentView: View {
 
         HStack(spacing: 10) {
           Button(viewModel.isConnectingToDesktop ? "Connecting…" : "Connect") {
-            Task { await viewModel.connectToDesktop() }
+            Task {
+              if viewModel.isSignedOut {
+                await viewModel.linkSelectedDesktop()
+              } else {
+                await viewModel.connectToDesktop()
+              }
+            }
           }
           .brandPill(
             background: viewModel.isConnectingToDesktop ? KnapsackBrand.paper : KnapsackBrand.ink,
@@ -1347,6 +1378,7 @@ struct ContentView: View {
             viewModel.saveServerURL()
           }
           .brandPill(background: KnapsackBrand.paper, foreground: KnapsackBrand.ink)
+          .disabled(viewModel.isSignedOut)
         }
 
         Text("You should not need this normally. If discovery misses your Mac, enter its local address here instead of 127.0.0.1.")

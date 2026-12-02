@@ -28,6 +28,9 @@ final class WatchSyncCoordinator: NSObject, ObservableObject {
   }
 
   func importPendingSharedRecordings(showWhenEmpty: Bool = false) async {
+    let account = MobileAPI.shared
+    guard !account.isSignedOut else { return }
+    guard showWhenEmpty || UserDefaults.standard.string(forKey: MobileAPI.accountRevisionKey) == nil else { return }
     do {
       let pending = try WatchSharedBridge.pendingRecordings()
       guard !pending.isEmpty else {
@@ -43,6 +46,7 @@ final class WatchSyncCoordinator: NSObject, ObservableObject {
         try await importRecording(
           fileURL: fileURL,
           sourceDevice: entry.sourceDevice,
+          account: account,
           startedAt: entry.startedAt,
           endedAt: entry.endedAt
         )
@@ -61,22 +65,25 @@ final class WatchSyncCoordinator: NSObject, ObservableObject {
   private func importRecording(
     fileURL: URL,
     sourceDevice: String,
+    account: MobileAPI? = nil,
     startedAt: Int64?,
     endedAt: Int64?
   ) async throws {
-    let meeting = try await MobileAPI.shared.createMeeting(
+    let account = account ?? .shared
+    guard !account.isSignedOut else { throw CancellationError() }
+    let meeting = try await account.createMeeting(
       title: "Watch note",
       subtitle: "Imported from Apple Watch",
       sourceDevice: sourceDevice
     )
-    _ = try await MobileAPI.shared.updateStatus(
+    _ = try await account.updateStatus(
       threadID: meeting.id,
       status: .syncingToPhone,
       sourceDevice: sourceDevice,
       startedAt: startedAt,
       endedAt: endedAt
     )
-    _ = try await MobileAPI.shared.uploadRecording(
+    _ = try await account.uploadRecording(
       threadID: meeting.id,
       fileURL: fileURL,
       sourceDevice: sourceDevice,
@@ -136,6 +143,19 @@ extension WatchSyncCoordinator: WCSessionDelegate {
     let startedAt = metadata["startedAt"] as? Int64
     let endedAt = metadata["endedAt"] as? Int64
 
+    if UserDefaults.standard.string(forKey: MobileAPI.accountRevisionKey) != nil {
+      // Ownership is not carried by an older WatchConnectivity delivery. Keep
+      // it local instead of uploading it into the newly selected account.
+      let queued = (try? WatchSharedBridge.pendingRecordings()) ?? []
+      if !queued.contains(where: { $0.id == bridgeID }) {
+        _ = try? WatchSharedBridge.enqueueRecording(
+          from: file.fileURL, sourceDevice: sourceDevice,
+          startedAt: startedAt.map { Date(timeIntervalSince1970: TimeInterval($0)) },
+          endedAt: endedAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+        )
+      }
+      return
+    }
     Task { @MainActor in
       do {
         try await importRecording(

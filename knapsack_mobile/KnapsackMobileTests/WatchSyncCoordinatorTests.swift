@@ -347,6 +347,7 @@ final class WatchSyncCoordinatorTests: XCTestCase {
     XCTAssertTrue(try WatchSharedBridge.pendingRecordings().isEmpty)
   }
 
+  @MainActor
   func testLinkedSessionAndCalendarRemainAvailableOffline() async throws {
     MobileAPI.shared.baseURL = URL(string: "https://knapsack.test")!
     let session = MobileLinkedSession(
@@ -401,6 +402,56 @@ final class WatchSyncCoordinatorTests: XCTestCase {
     XCTAssertEqual(cached.calendarEvents.first?.prepChatThreadId, 601)
   }
 
+  @MainActor
+  func testPhoneSignOutClearsAccountAndRequiresExplicitRelink() async throws {
+    let defaults = UserDefaults.standard
+    defaults.removeObject(forKey: "knapsack.mobile.signedOut")
+    defaults.removeObject(forKey: MobileAPI.accountRevisionKey)
+    defer {
+      defaults.removeObject(forKey: "knapsack.mobile.signedOut")
+      defaults.removeObject(forKey: MobileAPI.accountRevisionKey)
+    }
+    func session(_ email: String) -> MobileLinkedSession {
+      MobileLinkedSession(
+        linked: true,
+        profile: MobileLinkedProfile(email: email, name: "Fixture", uuid: email,
+          provider: "google", profileImage: nil, sharingPermission: nil),
+        connectionScopes: [], calendarConnected: false, emailConnected: false,
+        driveConnected: false, desktopLabel: "Fixture Mac"
+      )
+    }
+    let firstURL = try XCTUnwrap(URL(string: "https://old.knapsack.test"))
+    let secondURL = try XCTUnwrap(URL(string: "https://new.knapsack.test"))
+    MockURLProtocol.requestHandler = { request in
+      let email = request.url?.host == firstURL.host ? "old@example.test" : "new@example.test"
+      return try Self.jsonResponse(APIEnvelope(success: true, data: session(email), error: nil))
+    }
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [MockURLProtocol.self]
+    let fixtureSession = URLSession(configuration: config)
+    let old = MobileAPI(urlSession: fixtureSession)
+    old.baseURL = firstURL
+    _ = try await old.getSession()
+    old.pairingToken = "synthetic-old-token"
+    old.signOutFromPhone()
+    let next = MobileAPI(urlSession: fixtureSession)
+    XCTAssertFalse(old === next)
+    XCTAssertTrue(old.isSignedOut)
+    XCTAssertTrue(next.isSignedOut)
+    XCTAssertNil(next.pairingToken)
+    XCTAssertNil(next.loadCachedWorkspace().session)
+    do {
+      _ = try await next.getSession()
+      XCTFail("Signed-out background session check should not sign in")
+    } catch is CancellationError {}
+    _ = try await next.linkAfterSignOut(to: secondURL, pairingToken: "synthetic-new-token")
+    XCTAssertFalse(next.isSignedOut)
+    XCTAssertEqual(next.loadCachedWorkspace().session?.profile?.email, "new@example.test")
+    XCTAssertTrue(old.isSignedOut)
+    XCTAssertNil(old.loadCachedWorkspace().session)
+  }
+
+  @MainActor
   func testEmailBriefRemainsAvailableOffline() async throws {
     MobileAPI.shared.baseURL = URL(string: "https://knapsack.test")!
     let brief = MobileAutopilotBrief(
@@ -492,7 +543,7 @@ private final class MockURLProtocol: URLProtocol {
   }
 
   override class func canInit(with request: URLRequest) -> Bool {
-    request.url?.host == "knapsack.test"
+    ["knapsack.test", "old.knapsack.test", "new.knapsack.test"].contains(request.url?.host ?? "")
   }
 
   override class func canonicalRequest(for request: URLRequest) -> URLRequest {
