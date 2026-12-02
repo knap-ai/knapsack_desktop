@@ -2393,12 +2393,30 @@ async fn run_app() {
       });
   }
 
-  let run_result = builder.run(context);
-  clawd::service::cleanup_gateway_on_exit();
-  if let Err(err) = run_result {
-    log::error!("Knapsack failed to start: {err}");
-    eprintln!("Startup failed. This is usually a packaging issue with the desktop bundle.");
-    eprintln!("Please reinstall the app from the latest official release.");
-    process::exit(1);
+  match builder.build(context) {
+    Ok(app) => {
+      // The native macOS Quit command terminates from the event loop. Do not
+      // rely on code after run() for a LaunchAgent that lives outside our process.
+      // The tray Quit handler still cleans up before AppHandle::exit(), which
+      // exits directly and does not give this event callback another chance.
+      app.run(|_, event| {
+        #[cfg(target_os = "macos")]
+        if matches!(event, tauri::RunEvent::Exit) {
+          clawd::service::cleanup_gateway_on_exit();
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = event;
+      });
+      #[cfg(not(target_os = "macos"))]
+      clawd::service::cleanup_gateway_on_exit();
+    }
+    Err(err) => {
+      #[cfg(not(target_os = "macos"))]
+      clawd::service::cleanup_gateway_on_exit();
+      log::error!("Knapsack failed to start: {err}");
+      eprintln!("Startup failed. This is usually a packaging issue with the desktop bundle.");
+      eprintln!("Please reinstall the app from the latest official release.");
+      process::exit(1);
+    }
   }
 }
