@@ -16141,33 +16141,31 @@ pub fn cleanup_gateway_on_exit() {
   kill_process_on_port(18789);
 }
 
-#[cfg(not(target_os = "windows"))]
+/// Unregister only the service that Knapsack installed. Stopping a listener
+/// directly keeps its KeepAlive job registered and may race with a respawn;
+/// matching only by port also risks killing an independently managed gateway.
+#[cfg(target_os = "macos")]
 pub fn cleanup_gateway_on_exit() {
-  if cfg!(debug_assertions) {
-    eprintln!("[clawd/service] Dev build exit: leaving gateway LaunchAgent running");
+  if cfg!(debug_assertions) || qa_local_only_mode() || qa_direct_gateway_mode() {
     return;
   }
+  let service = format!("gui/{}/{}", unsafe { libc::getuid() }, LAUNCH_AGENT_LABEL);
+  let stopped = launchctl_status_with_timeout(
+    &["bootout", &service],
+    std::time::Duration::from_secs(3),
+    "unload owned gateway on exit",
+  );
+  if stopped.is_some_and(|status| status.success()) {
+    eprintln!("[clawd/service] Unregistered the Knapsack gateway on exit");
+  }
+  // Keep the saved preference and plist intact so the next intentional startup
+  // can bootstrap the job again. No process-by-port cleanup is safe here.
+}
 
-  // Enhanced cleanup for macOS and Linux - kill any process on gateway port
-  eprintln!("[clawd/service] Cleaning up gateway on exit");
-  kill_process_on_port(18789);
-
-  #[cfg(target_os = "macos")]
-  {
-    // On macOS, also attempt to unload the launch agent
-    let uid = unsafe { libc::getuid() };
-    let domain = format!("gui/{}", uid);
-    let home_dir = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let plist_path = std::path::PathBuf::from(&home_dir)
-      .join("Library/LaunchAgents")
-      .join(format!("{}.plist", LAUNCH_AGENT_LABEL));
-
-    if plist_path.exists() {
-      eprintln!("[clawd/service] Unloading launch agent on exit");
-      let _ = std::process::Command::new("launchctl")
-        .args(["bootout", &domain, plist_path.to_string_lossy().as_ref()])
-        .status();
-    }
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub fn cleanup_gateway_on_exit() {
+  if !cfg!(debug_assertions) {
+    kill_process_on_port(18789);
   }
 }
 
