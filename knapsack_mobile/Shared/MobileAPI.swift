@@ -1,8 +1,24 @@
 import Foundation
 import Security
+import CryptoKit
 
+@MainActor
 final class MobileAPI {
-  static let shared = MobileAPI()
+  private(set) static var shared = MobileAPI()
+  nonisolated static let accountRevisionKey = "knapsack.mobile.accountRevision"
+  private let signedOutKey = "knapsack.mobile.signedOut"
+  private var retired = false
+  private var linkAttempt: UUID?
+  private let urlSession: URLSession
+
+  init(urlSession: URLSession = .shared) {
+    self.urlSession = urlSession
+  }
+
+  var isSignedOut: Bool {
+    retired || UserDefaults.standard.bool(forKey: signedOutKey)
+  }
+
 
   private let decoder = JSONDecoder()
   private let encoder = JSONEncoder()
@@ -23,8 +39,75 @@ final class MobileAPI {
   private let studioChatIDStoreKey = "knapsack.mobile.studio.emailChatID"
   private let studioTokenService = "ai.knap.KnapsackMobile.studio"
 
+  private func storageKey(for email: String) -> String {
+    let hash = SHA256.hash(data: Data(email.lowercased().utf8))
+    return "knapsack.mobile.savedMeetings." + hash.map { String(format: "%02x", $0) }.joined()
+  }
+
+  func signOutFromPhone() {
+    guard !retired else { return }
+    let defaults = UserDefaults.standard
+    let email = loadCachedWorkspace().session?.profile?.email.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let data = defaults.data(forKey: fallbackStoreKey) {
+      let key = email.flatMap { $0.isEmpty ? nil : storageKey(for: $0) }
+        ?? "knapsack.mobile.savedMeetings.unverified." + UUID().uuidString
+      defaults.set(data, forKey: key)
+    }
+    retired = true
+    clearStudioSession()
+    for key in [fallbackStoreKey, fallbackChatStoreKey, fallbackChatDetailStoreKey,
+                fallbackCalendarStoreKey, fallbackSessionStoreKey, fallbackTeamStoreKey,
+                fallbackTeamMessagesStoreKey, fallbackAutopilotStoreKey,
+                baseURLStoreKey, pairingTokenStoreKey, "knapsack.mobile.lastSuccessfulSyncAt"] {
+      defaults.removeObject(forKey: key)
+    }
+    defaults.set(true, forKey: signedOutKey)
+    if Self.shared === self {
+      Self.shared = MobileAPI()
+    }
+    defaults.set(UUID().uuidString, forKey: Self.accountRevisionKey)
+  }
+
+  /// Only this explicit handshake is allowed while the phone is signed out.
+  func linkAfterSignOut(to url: URL, pairingToken token: String?) async throws -> MobileLinkedSession {
+    guard !retired, isSignedOut else { throw CancellationError() }
+    let attempt = UUID()
+    linkAttempt = attempt
+    var request = URLRequest(url: url.appendingPathComponent("api/knapsack/mobile/session"))
+    request.timeoutInterval = requestTimeout
+    if let token {
+      request.setValue(token, forHTTPHeaderField: mobileTokenHeader)
+    }
+    let (data, response) = try await urlSession.data(for: request)
+    guard !retired, isSignedOut, linkAttempt == attempt else { throw CancellationError() }
+    guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
+          let session = try decoder.decode(APIEnvelope<MobileLinkedSession>.self, from: data).data,
+          session.linked,
+          let email = session.profile?.email.trimmingCharacters(in: .whitespacesAndNewlines),
+          !email.isEmpty else {
+      throw MobileAPIError.server("Sign in to the account you want on that Mac, then try again.")
+    }
+    let sessionData = try encoder.encode(session)
+    baseURL = url
+    pairingToken = token
+    let defaults = UserDefaults.standard
+    if let saved = defaults.data(forKey: storageKey(for: email)) {
+      defaults.set(saved, forKey: fallbackStoreKey)
+    }
+    defaults.set(sessionData, forKey: fallbackSessionStoreKey)
+    defaults.set(false, forKey: signedOutKey)
+    return session
+  }
+
+  private func accountData(for request: URLRequest) async throws -> (Data, URLResponse) {
+    guard !isSignedOut else { throw CancellationError() }
+    let result = try await urlSession.data(for: request)
+    guard !isSignedOut else { throw CancellationError() }
+    return result
+  }
+
   var hasStudioSession: Bool {
-    keychainValue(account: "refreshToken") != nil
+    !isSignedOut && keychainValue(account: "refreshToken") != nil
   }
 
   static var defaultBaseURL: URL {
@@ -173,9 +256,12 @@ final class MobileAPI {
   }
 
   func ensureStudioLink(expectedEmail: String? = nil) async -> Bool {
-    let normalizedExpectedEmail = expectedEmail?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !isSignedOut else { return false }
+    let normalizedExpectedEmail = (expectedEmail ?? loadCachedWorkspace().session?.profile?.email)?
+      .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard let normalizedExpectedEmail, !normalizedExpectedEmail.isEmpty else { return false }
     let storedEmail = keychainValue(account: "email")?.lowercased()
-    if let normalizedExpectedEmail, storedEmail != nil, storedEmail != normalizedExpectedEmail {
+    if storedEmail != nil, storedEmail != normalizedExpectedEmail {
       clearStudioSession()
     }
     if hasStudioSession {
@@ -194,6 +280,8 @@ final class MobileAPI {
         body: request,
         authenticated: false
       )
+      guard !isSignedOut, normalizedExpectedEmail == tokens.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      else { return false }
       try setKeychainValue(tokens.accessToken, account: "accessToken")
       try setKeychainValue(tokens.refreshToken, account: "refreshToken")
       try setKeychainValue(tokens.email, account: "email")
@@ -310,6 +398,10 @@ final class MobileAPI {
 
   func getSession() async throws -> MobileLinkedSession {
     let session: MobileLinkedSession = try await fetch(path: "/api/knapsack/mobile/session")
+    if let prior = loadCachedWorkspace().session?.profile?.email, session.linked,
+       session.profile?.email.caseInsensitiveCompare(prior) != .orderedSame {
+      throw MobileAPIError.server("The account on your Mac changed. Sign out on this iPhone before connecting again.")
+    }
     if let data = try? encoder.encode(session) {
       UserDefaults.standard.set(data, forKey: fallbackSessionStoreKey)
     }
@@ -322,6 +414,7 @@ final class MobileAPI {
     meetings: [MobileMeetingDetail],
     chats: [MobileChatSummary]
   ) {
+    guard !isSignedOut else { return (nil, [], [], []) }
     let session = UserDefaults.standard.data(forKey: fallbackSessionStoreKey)
       .flatMap { try? decoder.decode(MobileLinkedSession.self, from: $0) }
     return (session, loadFallbackCalendarEvents(), loadFallbackMeetings(), loadFallbackChats())
@@ -335,7 +428,7 @@ final class MobileAPI {
       }
       return events
     } catch {
-      guard let data = UserDefaults.standard.data(forKey: fallbackCalendarStoreKey),
+      guard !isSignedOut, let data = UserDefaults.standard.data(forKey: fallbackCalendarStoreKey),
             let events = try? decoder.decode([MobileCalendarEventSummary].self, from: data) else {
         throw error
       }
@@ -505,7 +598,7 @@ final class MobileAPI {
     body.append("--\(boundary)--\r\n".data(using: .utf8)!)
     request.httpBody = body
 
-    let (data, response) = try await URLSession.shared.data(for: request)
+    let (data, response) = try await accountData(for: request)
     guard let httpResponse = response as? HTTPURLResponse else {
       throw MobileAPIError.invalidResponse
     }
@@ -542,7 +635,7 @@ final class MobileAPI {
     var request = URLRequest(url: try requestURL(path: path, queryItems: queryItems))
     request.timeoutInterval = timeout ?? requestTimeout
     applyAuthentication(to: &request)
-    let (data, response) = try await URLSession.shared.data(for: request)
+    let (data, response) = try await accountData(for: request)
     guard let httpResponse = response as? HTTPURLResponse else {
       throw MobileAPIError.invalidResponse
     }
@@ -568,7 +661,7 @@ final class MobileAPI {
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     applyAuthentication(to: &request)
     request.httpBody = try encoder.encode(body)
-    let (data, response) = try await URLSession.shared.data(for: request)
+    let (data, response) = try await accountData(for: request)
     guard let httpResponse = response as? HTTPURLResponse else {
       throw MobileAPIError.invalidResponse
     }
@@ -587,7 +680,7 @@ final class MobileAPI {
     request.timeoutInterval = requestTimeout
     request.httpMethod = method
     applyAuthentication(to: &request)
-    let (data, response) = try await URLSession.shared.data(for: request)
+    let (data, response) = try await accountData(for: request)
     guard let httpResponse = response as? HTTPURLResponse else {
       throw MobileAPIError.invalidResponse
     }
@@ -708,7 +801,7 @@ final class MobileAPI {
     for request: URLRequest,
     mayRefresh: Bool = true
   ) async throws -> (Data, URLResponse) {
-    let result = try await URLSession.shared.data(for: request)
+    let result = try await accountData(for: request)
     guard mayRefresh,
           let response = result.1 as? HTTPURLResponse,
           response.statusCode == 401 else {
@@ -720,14 +813,14 @@ final class MobileAPI {
     }
     var retry = request
     retry.setValue("Bearer \(keychainValue(account: "accessToken") ?? "")", forHTTPHeaderField: "Authorization")
-    return try await URLSession.shared.data(for: retry)
+    return try await accountData(for: retry)
   }
 
   private func refreshStudioAccessToken() async throws -> Bool {
     guard let refreshToken = keychainValue(account: "refreshToken") else { return false }
     var request = try studioRequest(path: "/api/authentication/refresh/app", authenticated: false)
     request.setValue(refreshToken, forHTTPHeaderField: "refresh-token")
-    let (data, response) = try await URLSession.shared.data(for: request)
+    let (data, response) = try await accountData(for: request)
     guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode < 300,
           let token = try? decoder.decode(StudioRefreshResponse.self, from: data).accessToken else {
       return false
@@ -791,7 +884,7 @@ final class MobileAPI {
   }
 
   private func loadFallbackMeetings() -> [MobileMeetingDetail] {
-    guard let data = UserDefaults.standard.data(forKey: fallbackStoreKey),
+    guard !isSignedOut, let data = UserDefaults.standard.data(forKey: fallbackStoreKey),
           let meetings = try? decoder.decode([MobileMeetingDetail].self, from: data) else {
       return []
     }
@@ -799,7 +892,7 @@ final class MobileAPI {
   }
 
   private func loadFallbackChats() -> [MobileChatSummary] {
-    guard let data = UserDefaults.standard.data(forKey: fallbackChatStoreKey),
+    guard !isSignedOut, let data = UserDefaults.standard.data(forKey: fallbackChatStoreKey),
           let chats = try? decoder.decode([MobileChatSummary].self, from: data) else {
       return []
     }
@@ -807,7 +900,7 @@ final class MobileAPI {
   }
 
   private func loadFallbackChatDetails() -> [MobileChatDetail] {
-    guard let data = UserDefaults.standard.data(forKey: fallbackChatDetailStoreKey),
+    guard !isSignedOut, let data = UserDefaults.standard.data(forKey: fallbackChatDetailStoreKey),
           let chats = try? decoder.decode([MobileChatDetail].self, from: data) else {
       return []
     }
@@ -815,7 +908,7 @@ final class MobileAPI {
   }
 
   private func loadFallbackTeamMessages() -> [String: [MobileChatMessage]] {
-    guard let data = UserDefaults.standard.data(forKey: fallbackTeamMessagesStoreKey),
+    guard !isSignedOut, let data = UserDefaults.standard.data(forKey: fallbackTeamMessagesStoreKey),
           let messages = try? decoder.decode([String: [MobileChatMessage]].self, from: data) else {
       return [:]
     }
@@ -823,7 +916,7 @@ final class MobileAPI {
   }
 
   private func loadFallbackCalendarEvents() -> [MobileCalendarEventSummary] {
-    guard let data = UserDefaults.standard.data(forKey: fallbackCalendarStoreKey),
+    guard !isSignedOut, let data = UserDefaults.standard.data(forKey: fallbackCalendarStoreKey),
           let events = try? decoder.decode([MobileCalendarEventSummary].self, from: data) else {
       return []
     }
@@ -831,16 +924,19 @@ final class MobileAPI {
   }
 
   private func saveFallbackMeetings(_ meetings: [MobileMeetingDetail]) throws {
+    guard !isSignedOut else { throw CancellationError() }
     let data = try encoder.encode(meetings)
     UserDefaults.standard.set(data, forKey: fallbackStoreKey)
   }
 
   private func saveFallbackChats(_ chats: [MobileChatSummary]) throws {
+    guard !isSignedOut else { throw CancellationError() }
     let data = try encoder.encode(chats)
     UserDefaults.standard.set(data, forKey: fallbackChatStoreKey)
   }
 
   private func saveFallbackChatDetails(_ chats: [MobileChatDetail]) throws {
+    guard !isSignedOut else { throw CancellationError() }
     let data = try encoder.encode(Array(chats.prefix(40)))
     UserDefaults.standard.set(data, forKey: fallbackChatDetailStoreKey)
   }
