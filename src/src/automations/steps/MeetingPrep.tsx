@@ -2,7 +2,8 @@ import { getDocumentInfos, getDriveDocumentsIds } from 'src/api/data_source'
 import DataFetcher from 'src/utils/data_fetch'
 import { KNFileType } from 'src/utils/KNSearchFilters'
 
-import { serializeWebSearchToLLMAdditionalDocuments } from 'src/App'
+import { briefPublicDomains, fetchBriefPublicSources, publicPrepEvidence } from 'src/utils/meetingPublicResearch'
+import { privacyModeStatus } from 'src/utils/privacyMode'
 
 import {
   extractExternalEmails,
@@ -73,12 +74,16 @@ export default class MeetingPrep extends BaseStep {
     const participants = [...internalEmails, ...externalEmails]
     const driveDocumentIds = await getDriveDocumentsIds(participants, userEmail)
 
-    let webResponse = null
-    if (externalDomains.length > 0) {
-      const firstWorkDomain = externalDomains[0]
-      const backgroundResearchWebSearch = `${firstWorkDomain} about`
-      webResponse = await helpers.submitWebSearch(backgroundResearchWebSearch)
-    }
+    // Use the same optional, bounded public-domain research as the meeting brief.
+    // A failed or disallowed public lookup must not interrupt private preparation.
+    const privacy = privacyModeStatus()
+    const calendarEmail = 'calendar_account_email' in meeting && typeof meeting.calendar_account_email === 'string'
+      ? meeting.calendar_account_email
+      : ''
+    const publicDomains = !privacy.enabled && privacy.inference === 'normal'
+      ? briefPublicDomains(externalDomains, [userEmail, calendarEmail])
+      : []
+    const publicSources = await fetchBriefPublicSources(publicDomains, new AbortController().signal)
     const userPrompt = `Help me prepare for this meeting: ${meeting.title} with ${meeting.participants.map(p => p.email).join(', ')}
 
 Using any of the above information, help me prepare for this meeting:
@@ -131,7 +136,7 @@ Give your response in Markdown so it renders well. Be thorough — this is a ful
     const documents = (await getDocumentInfos(identifiers, types, userEmail)).map(
       item => item.documentId,
     )
-    const additionalDocuments = serializeWebSearchToLLMAdditionalDocuments(webResponse ?? undefined)
+    const additionalDocuments = publicPrepEvidence(publicSources)
     await helpers.handleChatbotAutomationRun({
       documents,
       additionalDocuments,
