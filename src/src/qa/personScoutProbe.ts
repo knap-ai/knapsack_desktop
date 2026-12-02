@@ -141,8 +141,10 @@ export async function runPersonScoutProbe(container: HTMLElement) {
     await pause()
     if (globalThis.CSS?.supports?.('container-type', 'inline-size'))
       assert(
-        getComputedStyle(options).display === 'none',
-        'wide_disclosure_hidden',
+        getComputedStyle(options).display !== 'none' &&
+          options.getAttribute('aria-expanded') === 'false' &&
+          getComputedStyle(menu).display === 'none',
+        'wide_disclosure_visible_menu_closed',
       )
     window.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'l', metaKey: true, bubbles: true }),
