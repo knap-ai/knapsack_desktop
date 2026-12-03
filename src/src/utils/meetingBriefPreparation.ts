@@ -73,7 +73,7 @@ type BriefInput = {
 
 async function buildBriefContext(input: BriefInput, userEmailSet: Set<string>, otherParticipants: Meeting['participants'], signal: AbortSignal, allowConnectedNetwork: boolean) {
   const { meeting, threadId, userName, userEmail } = input
-  const contextualUserEmail = meeting.calendar_account_email || userEmail
+  const contextualUserEmail = meeting.calendar_account_email?.trim() || userEmail
   const otherParticipantEmails = otherParticipants.map(p => p.email)
   if (signal.aborted || !meeting || !contextualUserEmail) {
     return {

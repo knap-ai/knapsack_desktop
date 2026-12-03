@@ -22,16 +22,16 @@ test("meeting chat reads the active transcript before answering catch-up questio
 });
 
 test("meeting briefs fetch calendar-linked Google files through connected identities", () => {
-  const meeting = read("src/components/organisms/MeetingNotesMode/index.tsx");
+  const brief = read("src/utils/meetingBriefPreparation.ts");
   const dataSource = read("src/api/data_source.tsx");
 
-  assert.match(meeting, /extractGoogleDriveLinks\(meeting\.description/);
+  assert.match(brief, /allowConnectedNetwork && !signal\.aborted \? extractGoogleDriveLinks\(meeting\.description/);
   assert.match(
-    meeting,
+    brief,
     /getGoogleDriveFileText\([\s\S]*?Array\.from\(userEmailSet\)/,
   );
   assert.match(
-    meeting,
+    brief,
     /addContextDocument\(`Linked Drive file: \$\{linkedFile\.name\}`/,
   );
   assert.match(
@@ -42,19 +42,20 @@ test("meeting briefs fetch calendar-linked Google files through connected identi
 
 test("meeting briefs use concrete multi-source evidence and honest source badges", () => {
   const meeting = read("src/components/organisms/MeetingNotesMode/index.tsx");
+  const brief = read("src/utils/meetingBriefPreparation.ts");
   const studio = read("src-tauri/src/clawd/studio_mcp.rs");
   const service = read("src-tauri/src/clawd/service.rs");
   const actix = read("src-tauri/src/server/actix.rs");
 
-  assert.match(meeting, /usefulEmails\.forEach[\s\S]*?addContextDocument/);
-  assert.match(meeting, /usefulDriveDocuments\.forEach[\s\S]*?addContextDocument/);
-  assert.match(meeting, /fetch\(`\$\{KN_API_NOTES\}\/list`\)/);
-  assert.match(meeting, /sourceSet\.add\('Previous notes'\)/);
-  assert.match(meeting, /\/api\/clawd\/service\/meeting-brief\/slack-search/);
-  assert.doesNotMatch(meeting, /meeting-brief-slack:[\s\S]*?\/api\/clawd\/agent-chat/);
-  assert.match(meeting, /sourceSet\.add\('Slack'\)/);
+  assert.match(brief, /usefulEmails\.forEach[\s\S]*?addContextDocument/);
+  assert.match(brief, /usefulDriveDocuments\.forEach[\s\S]*?addContextDocument/);
+  assert.match(brief, /fetch\(`\$\{KN_API_NOTES\}\/list`, \{ signal \}\)/);
+  assert.match(brief, /sourceSet\.add\('Previous notes'\)/);
+  assert.match(brief, /\/api\/clawd\/service\/meeting-brief\/slack-search/);
+  assert.doesNotMatch(brief, /meeting-brief-slack:[\s\S]*?\/api\/clawd\/agent-chat/);
+  assert.match(brief, /sourceSet\.add\('Slack'\)/);
   assert.match(
-    meeting,
+    brief,
     /perSlackResultLimit = Math\.max\(1, Math\.floor\(8000 \/ slackResults\.length\)\)[\s\S]*?slackResults\.forEach[\s\S]*?perSlackResultLimit/,
   );
   assert.match(studio, /READ_ONLY_SLACK_SEARCH_ACTIONS/);
@@ -63,15 +64,15 @@ test("meeting briefs use concrete multi-source evidence and honest source badges
   assert.match(service, /tokio::time::timeout\([\s\S]*?Duration::from_secs\(8\)/);
   assert.match(actix, /service\(clawd::service::meeting_brief_slack_search\)/);
   assert.match(
-    meeting,
+    brief,
     /participantMatch \|\| titleScore >= 2/,
   );
-  assert.match(meeting, /briefEmails[\s\S]*?metadataEmails\.has\(identity\.email\)[\s\S]*?normalizedMetadata\.includes/);
-  assert.match(meeting, /setTimeout\(\(\) => controller\.abort\(\), 8000\)/);
-  assert.match(meeting, /contextGatherTimeout = setTimeout[\s\S]*?15000/);
-  assert.match(meeting, /BRIEF_CONTEXT_CHAR_BUDGET = 48000/);
+  assert.match(brief, /briefEmails[\s\S]*?metadataEmails\.has\(identity\.email\)[\s\S]*?normalizedMetadata\.includes/);
+  assert.match(brief, /setTimeout\(abortGather, 15_000\)/);
+  assert.match(brief, /fetch\(`\$\{KN_SERVER_HOST\}\/api\/clawd\/service\/meeting-brief\/slack-search`, \{[\s\S]*?\bsignal,/);
+  assert.match(brief, /BRIEF_CONTEXT_CHAR_BUDGET = 48000/);
   assert.match(
-    meeting,
+    brief,
     /remainingContextChars = BRIEF_CONTEXT_CHAR_BUDGET[\s\S]*?content\.slice\(0, remainingContextChars\)/,
   );
   assert.match(
@@ -88,20 +89,23 @@ test("meeting briefs use concrete multi-source evidence and honest source badges
     /checked_duration_since\(Instant::now\(\)\)[\s\S]*?return Ok\(json!\(\{ "results": results \}\)\)/,
   );
   assert.match(
-    meeting,
-    /claimMeetingBrief\(key,originAuthority,displayKey\)[\s\S]*?flight\.promise\.then[\s\S]*?if \(!ownsRequest\) return/,
+    brief,
+    /claimMeetingBrief\(key, authority\)[\s\S]*?if \(!ownsRequest\) return flight\.promise/,
   );
   assert.match(
-    meeting,
-    /Promise\.race\(\[buildBriefPrepDocuments\(\), contextGatherDeadline\]\)\.then[\s\S]*?requestKind: 'brief'[\s\S]*?signal: flight\.signal/,
+    brief,
+    /Promise\.race\(\[buildBriefContext\(input, identities, otherParticipants, gather\.signal, allowNetwork\)[\s\S]*?fallback\]\)[\s\S]*?flight\.signal\.aborted \|\| authority !== meetingBriefAuthority\(\)[\s\S]*?requestKind: 'brief'[\s\S]*?signal: flight\.signal/,
   );
-  assert.match(meeting, /additionalDocuments,/);
-  assert.match(meeting, /concise but evidence-rich executive meeting brief/);
+  assert.match(meeting, /void requestMeetingBrief\(\{ meeting, userEmail, userEmails: userEmailSet/);
+  assert.match(brief, /additionalDocuments: \[\.\.\.additionalDocuments,\s*\.\.\.publicPrepEvidence\(publicResearch\)\]/);
+  assert.match(brief, /publicResearch\.length \? \[\.\.\.sources, 'Public web'\] : sources/);
+  assert.match(brief, /concise but evidence-rich executive meeting brief/);
   assert.doesNotMatch(meeting, /sourceSet\.add\('Web'\)/);
 });
 
 test("meeting identity is available from the calendar event before connections load", () => {
   const meeting = read("src/components/organisms/MeetingNotesMode/index.tsx");
+  const brief = read("src/utils/meetingBriefPreparation.ts");
   const calendar = read("src/hooks/dataSources/useCalendar.tsx");
   const search = read("src-tauri/src/search.rs");
 
@@ -121,12 +125,12 @@ test("meeting identity is available from the calendar event before connections l
   );
   assert.match(meeting, /The user's email identities are:/);
   assert.match(
-    meeting,
-    /contextualUserEmail = meeting\?\.calendar_account_email\?\.trim\(\) \|\| userEmail/,
+    brief,
+    /contextualUserEmail = meeting\.calendar_account_email\?\.trim\(\) \|\| userEmail/,
   );
-  assert.match(meeting, /connectionOwnerEmail = userEmail \|\| contextualUserEmail/);
+  assert.match(brief, /connectionOwnerEmail = userEmail \|\| contextualUserEmail/);
   assert.match(
-    meeting,
+    brief,
     /getDriveDocumentsIds\(otherParticipantEmails, connectionOwnerEmail\)/,
   );
 });
@@ -244,8 +248,9 @@ test("the dedicated Email tab refreshes connected inboxes before claiming a cate
   assert.match(app, /await feed\.runEmailAutopilot\(\)/);
   assert.match(emailTab, /refreshStartedRef\.current = true/);
   assert.match(emailTab, /void onRefresh\(\)/);
-  assert.match(emailView, /Email refresh did not finish/);
-  assert.match(emailView, /No emails in this category/);
+  assert.match(emailView, /Unable to refresh this category\. Saved messages have been kept\./);
+  assert.match(emailView, /void refreshEmails\(\)\.catch/);
+  assert.match(emailView, /No matching emails in this category/);
   assert.doesNotMatch(emailView, /You're all caught up!/);
 });
 
