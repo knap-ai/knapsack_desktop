@@ -391,7 +391,7 @@ function Home({
         handleErrorContact('Could not open the active recording. Try again.')
       })
     } else {
-      void feed.createNewMeeting(recordingActionFailed).then(started => {
+      void feed.createNewMeeting(recordingActionFailed).then((started: { threadId: number } | undefined) => {
         // Startup is complete only after native acknowledges audio input.
         if (started) recordingHandlers.setIsRecording(started.threadId, true)
       }).catch(() => { /* the feed already surfaced the failure */ })
