@@ -1,0 +1,96 @@
+name: Signed Desktop upgrade smoke
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/signed-upgrade-smoke.yml'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  signed-mac-upgrade:
+    if: github.repository == 'knap-ai/knapsack_desktop' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - name: Get signed candidate from the approved release run
+        uses: actions/download-artifact@v6
+        with:
+          name: macos-artifacts
+          path: ${{ runner.temp }}/signed-candidate
+          run-id: 47217952331
+          github-token: ${{ github.token }}
+      - name: Verify detached signatures and smoke-test signed replacement
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d "${RUNNER_TEMP}/knap-upgrade.XXXXXX")"
+          pid=''
+          cleanup() {
+            if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+          }
+          trap cleanup EXIT
+          mkdir -p "$work/old" "$work/new" "$work/Applications"
+          old="$work/old/Knapsack.app.tar.gz"
+          old_url="https://github.com/knap-ai/knapsack_desktop/releases/download/v3.5.5/Knapsack.app.tar.gz"
+          curl --fail --silent --show-error --location --retry 2 --max-time 300 -o "$old" "$old_url"
+          curl --fail --silent --show-error --location --retry 2 --max-time 60 -o "$old.sig" "$old_url.sig"
+          new="$(find "${RUNNER_TEMP}/signed-candidate" -type f -name Knapsack.app.tar.gz -print)"
+          test -f "$new" && test -f "$new.sig"
+          if ! command -v minisign >/dev/null; then brew install minisign; fi
+          # Public updater key shipped in v3.5.5. No signing keys are used here.
+          printf '%s' 'dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM3RTg2NTAzQTBCQjg0NTMKUldSVGhMdWdBMlhvTjlPTXN1RkkyY1Vhdnl2dHkrSVFxL3Y5Um4xb3puL0FMdkdicHZ4UUFINUEK' | base64 -D > "$work/updater.pub"
+          for archive in "$old" "$new"; do
+            printf 'Verifying %s\n' "$(basename "$archive")"
+            base64 -D -i "$archive.sig" > "$work/archive.minisig"
+            minisign -V -m "$archive" -p "$work/updater.pub" -x "$work/archive.minisig"
+          done
+          tar -xzf "$old" -C "$work/old"
+          tar -xzf "$new" -C "$work/new"
+          old_app="$work/old/Knapsack.app"
+          new_app="$work/new/Knapsack.app"
+          app="$work/Applications/Knapsack.app"
+          plist() { /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist"; }
+          verify_app() {
+            test "$(plist "$1" CFBundleShortVersionString)" = "$2"
+            test "$(plist "$1" CFBundleIdentifier)" = ai.knap.knapsack
+            codesign --verify --deep --strict "$1"
+            spctl --assess --type open --context context:primary-signature "$1"
+          }
+          verify_app "$old_app" 3.5.5
+          verify_app "$new_app" 3.5.6
+          team() { codesign -dv --verbose=4 "$1" 2>&1 | sed -n 's/^TeamIdentifier=//p'; }
+          old_team="$(team "$old_app")"
+          test -n "$old_team" && test "$old_team" != 'not set' && test "$old_team" = "$(team "$new_app")"
+          launch_and_check() {
+            local executable
+            executable="$(plist "$app" CFBundleExecutable)"
+            if lsof -nP -iTCP:8897 -sTCP:LISTEN -t; then
+              echo "A prior app already owns the test listener."
+              return 1
+            fi
+            "$app/Contents/MacOS/$executable" > "$work/startup-$1.log" 2>&1 &
+            pid=$!
+            for i in {1..40}; do
+              kill -0 "$pid"
+              if lsof -a -nP -p "$pid" -iTCP:8897 -sTCP:LISTEN -t >/dev/null; then
+                echo "Version $1 owns the desktop listener."
+                return 0
+              fi
+              sleep 1
+            done
+            return 1
+          }
+          ditto "$old_app" "$app"
+          launch_and_check 3.5.5
+          cleanup
+          pid=''
+          mv "$app" "$work/Knapsack-previous.app"
+          ditto "$new_app" "$app"
+          verify_app "$app" 3.5.6
+          launch_and_check 3.5.6
+          echo 'Signed v3.5.5 → v3.5.6 replacement and startup passed. Public auto-update endpoint was not exercised.'
