@@ -4,6 +4,7 @@ import test from 'node:test'
 
 import {
   buildOpenAISource,
+  buildOpenRouterSource,
   buildAnthropicSource,
   buildGeminiSource,
   canonicalAnthropicModelIdsFromHtml,
@@ -136,4 +137,25 @@ test('new public catalog choices do not change hosted Knapsack tiers', () => {
   assert.match(source, /id: 'anthropic\/claude-haiku-4-5', name: 'Standard'/)
   assert.match(source, /id: 'anthropic\/claude-sonnet-5', name: 'Plus'/)
   assert.match(source, /DEFAULT_KNAPSACK_ANTHROPIC_MODEL = 'anthropic\/claude-haiku-4-5'/)
+})
+
+test('OpenRouter exposes exact listed Gemini 4 chat IDs, not aliases or batch models', () => {
+  const source = buildOpenRouterSource(new Set([
+    'google/gemini-4-hydrogen', 'google/gemini-4-neon', 'google/gemini-4-carbon',
+    'google/gemini-4-argon', 'google/gemini-4-carbon:batch', '~google/gemini-carbon-latest',
+  ]))
+  for (const model of ['hydrogen', 'neon', 'carbon']) {
+    assert.ok(source.includes("id: 'google/gemini-4-" + model + "'"))
+  }
+  assert.doesNotMatch(source, /argon|:batch|carbon-latest/)
+  assert.match(source, /DEFAULT_OPENROUTER_MODEL = 'qwen\/qwen3\.8-27b:free'/)
+  assert.doesNotMatch(buildOpenRouterSource(new Set(['google/gemini-4-carbon:batch'])), /gemini-4-/)
+  const direct = buildGeminiSource(['gemini-3.8-flash'])
+  assert.doesNotMatch(direct, /gemini-4-/)
+})
+
+test('checked-in OpenRouter catalog round-trips through its generator', () => {
+  const catalog = fs.readFileSync(new URL('../src/utils/openRouterModels.ts', import.meta.url), 'utf8')
+  const ids = new Set([...catalog.matchAll(/\{ id: '([^']+)'/g)].map(match => match[1]))
+  assert.equal(buildOpenRouterSource(ids), catalog)
 })

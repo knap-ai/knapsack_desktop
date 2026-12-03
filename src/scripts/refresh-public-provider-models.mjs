@@ -451,7 +451,14 @@ function pickPresent(ids, candidates, fallback) {
   return fallback
 }
 
-function buildOpenRouterSource(ids) {
+// New Gemini models are explicit OpenRouter choices only. Google API-key and
+// Gemini CLI/OAuth support have separate runtime requirements.
+export function buildOpenRouterSource(ids) {
+  const geminiFour = [
+    { id: 'google/gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', description: 'Fast, lower-cost Gemini 4 option for everyday work', vision: true },
+    { id: 'google/gemini-4-neon', name: 'Gemini 4 Neon', description: 'Mid-tier Gemini 4 option for coding and tool use', vision: true },
+    { id: 'google/gemini-4-carbon', name: 'Gemini 4 Carbon', description: 'Gemini 4 flagship for difficult reasoning and agent tasks', vision: true },
+  ].filter(model => ids.has(model.id))
   const choices = [
     {
       id: 'openrouter/auto',
@@ -482,6 +489,7 @@ function buildOpenRouterSource(ids) {
       description: 'Google’s newest stable Flash model for agentic work',
       vision: true,
     },
+    ...geminiFour,
     {
       id: pickPresent(ids, ['x-ai/grok-4.7', 'x-ai/grok-4.3'], 'x-ai/grok-4.7'),
       name: 'Grok 4.7',
