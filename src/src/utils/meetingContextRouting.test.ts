@@ -23,4 +23,19 @@ describe('meeting context routing', () => {
   ])('keeps unrelated requests on the selected harness: %s', prompt => {
     expect(shouldUseDirectMeetingContext(prompt)).toBe(false)
   })
+  it.each([
+    'what did i miss?',
+    'What’s happened so far?',
+    'Catch me up.',
+    'Can you catch me up on this meeting?',
+    'Summarize this meeting so far.',
+  ])('routes shorthand only in a scoped meeting: %s', prompt => {
+    expect(shouldUseDirectMeetingContext(prompt, 'meeting:123')).toBe(true)
+    expect(shouldUseDirectMeetingContext(prompt, 'main')).toBe(false)
+    expect(shouldUseDirectMeetingContext(prompt, 'meeting:')).toBe(false)
+  })
+
+  it('keeps unrelated actions in the meeting panel on the selected harness', () => {
+    expect(shouldUseDirectMeetingContext('send the team a Slack message', 'meeting:123')).toBe(false)
+  })
 })

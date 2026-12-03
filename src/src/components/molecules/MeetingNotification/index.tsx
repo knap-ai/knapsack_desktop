@@ -23,6 +23,10 @@ function stripMarkdown(s: string, keepLines = false): string {
   return keepLines ? plain : plain.replace(/\n+/g, ' ')
 }
 
+// Leave enough time to read a rich brief, but never let a missed popup
+// reserve the single notification window for the whole desktop session.
+export const NOTIFICATION_MAX_AGE_MS = 120_000
+
 export interface ButtonConfig {
   buttonText: string
   buttonHandler: string
@@ -34,9 +38,35 @@ function NotificationWindow() {
   const [title, setTitle] = useState<string>('')
   const [time, setTime] = useState<string>('')
   const [brief, setBrief] = useState<string>('')
+  const [revision, setRevision] = useState(0)
+  const nextRevision = React.useRef(0)
+  const active = React.useRef<{ revision: number; expiresAt: number } | null>(null)
+  const expiryTimer = React.useRef<number | undefined>(undefined)
   const isProcessing = React.useRef(false)
 
+  const closeNotification = React.useCallback(async (expectedRevision: number) => {
+    const current = active.current
+    if (!current || current.revision !== expectedRevision) return
+    // Take ownership synchronously. An action, dismiss click and timeout
+    // must not each close the singleton window or clear a newer notice.
+    active.current = null
+    window.clearTimeout(expiryTimer.current)
+    try {
+      await invoke('close_notification_window')
+    } catch (error) {
+      if (nextRevision.current === expectedRevision) active.current = current
+      throw error
+    }
+  }, [])
+
+  const dismiss = React.useCallback((expectedRevision: number) => {
+    void closeNotification(expectedRevision).catch(error => {
+      console.warn('Could not close the notification window', error)
+    })
+  }, [closeNotification])
+
   useEffect(() => {
+    let subscribed = true
     const unlistenPromise = listen(
       'notification_event_id',
       (event: {
@@ -48,6 +78,14 @@ function NotificationWindow() {
           button_configs: ButtonConfig[]
         }
       }) => {
+        if (!subscribed) return
+        const currentRevision = ++nextRevision.current
+        active.current = { revision: currentRevision, expiresAt: Date.now() + NOTIFICATION_MAX_AGE_MS }
+        setRevision(currentRevision)
+        window.clearTimeout(expiryTimer.current)
+        expiryTimer.current = window.setTimeout(() => {
+          if (!isProcessing.current) dismiss(currentRevision)
+        }, NOTIFICATION_MAX_AGE_MS)
         setCurrentMeetingId(event.payload.event_id ? event.payload.event_id : null)
         setButtonConfigs(event.payload.button_configs)
         setTitle(event.payload.title)
@@ -56,18 +94,17 @@ function NotificationWindow() {
       },
     )
 
-    // const timeoutId = setTimeout(() => {
-    //   closeNotification()
-    // }, 60000)
-
     return () => {
+      subscribed = false
+      window.clearTimeout(expiryTimer.current)
+      active.current = null
       unlistenPromise.then(unlisten => unlisten())
     }
-  }, [])
+  }, [dismiss])
 
 
   const handleJoinMeeting = async (meetingId: string | null, buttonHandler: string) => {
-    if (isProcessing.current) return
+    if (isProcessing.current || active.current?.revision !== revision) return
 
     isProcessing.current = true
 
@@ -76,13 +113,16 @@ function NotificationWindow() {
       if (buttonHandler !== 'dismiss_notification_handler') {
         await invoke('activate_main_window_from_notification')
       }
+      if (active.current?.revision !== revision) return
       await invoke('emit_event', {
         event: 'notification_handler',
         payload: { meetingId: meetingId, buttonHandler: buttonHandler },
       })
-      await invoke('close_notification_window')
+      await closeNotification(revision)
     } finally {
       isProcessing.current = false
+      const current = active.current
+      if (current && Date.now() >= current.expiresAt) dismiss(current.revision)
     }
   }
 
@@ -91,7 +131,7 @@ function NotificationWindow() {
       <div className="relative w-full bg-gray-100 bg-opacity-65 backdrop-blur-lg rounded-lg p-3 flex items-start gap-3 group min-h-0 overflow-hidden">
         <button
           aria-label="Dismiss notification"
-          onClick={() => invoke('close_notification_window')}
+          onClick={() => { if (!isProcessing.current) dismiss(revision) }}
           className="absolute top-1 left-1 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity text-gray-500 hover:text-gray-700 p-1"
         >
           <svg

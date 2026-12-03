@@ -368,7 +368,7 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
     document.body.style.userSelect = ''
   }, [])
   const [meetingChatInitialInput, setMeetingChatInitialInput] = useState(
-    'What should I pay attention to in this meeting?',
+    'What did I miss?',
   )
   const [meetingChatSubmitRequest, setMeetingChatSubmitRequest] = useState<{ id: number; text: string } | undefined>()
   const [meetingTranscriptContext, setMeetingTranscriptContext] = useState('')
@@ -478,7 +478,7 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
       return
     }
     await refreshMeetingTranscriptContext()
-    setMeetingChatInitialInput('What should I pay attention to in this meeting?')
+    setMeetingChatInitialInput('What did I miss?')
     setMeetingChatInputNonce(value => value + 1)
     setBriefPrepExpanded(true)
     dispatchMeetingChatLifecycle({ type: 'open' })
@@ -592,6 +592,7 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
       .join(', ') || 'Unknown'
     const lines = [
       'You are answering from the inline meeting chat. Use this meeting’s notes first for what happened; the brief is preparation, not evidence of outcomes.',
+      'For catch-up requests like “What did I miss?”, summarize only what this meeting’s transcript and notes establish. Separate discussion, decisions, and action items; if the meeting has no usable transcript or notes yet, say so without substituting other sources.',
       `Meeting thread id: ${thread.id}`,
       meetingChatNotesSection(notesMarkdown),
       meetingChatBriefSection(briefPrepContent),

@@ -262,3 +262,12 @@ test("Brain self-heals an enabled gateway during its startup window", () => {
   assert.match(brain, /answer service is still starting/);
   assert.doesNotMatch(brain, /Start Knapsack Chat, then try again/);
 });
+
+test("opening the meeting chat suggests a recap without submitting it", () => {
+  const meeting = read("src/components/organisms/MeetingNotesMode/index.tsx");
+  const open = meeting.match(/const openMeetingChat = async \(\) => \{([\s\S]*?)\n  \}/)?.[1] || "";
+  assert.match(open, /await refreshMeetingTranscriptContext\(\)/);
+  assert.match(open, /setMeetingChatInitialInput\('What did I miss\?'\)/);
+  assert.doesNotMatch(open, /setMeetingChatSubmitRequest/);
+  assert.match(meeting, /summarize only what this meeting’s transcript and notes establish/);
+});

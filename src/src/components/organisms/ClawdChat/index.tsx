@@ -5917,7 +5917,7 @@ ${actualText}`
         const requiresHarness = chatId.startsWith('group-') || chatId === 'onboarding-slack'
         let useDirectChat = !requiresHarness && (
           (isSmartPrompt && usedNativeEmailCalendarContext) ||
-          shouldUseDirectMeetingContext(visibleText)
+          shouldUseDirectMeetingContext(visibleText, chatId)
         )
 
         if (!useDirectChat) {
