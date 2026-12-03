@@ -4,7 +4,8 @@ const path = require('node:path')
 const test = require('node:test')
 
 const root = path.resolve(__dirname, '..')
-const read = relative => fs.readFileSync(path.join(root, relative), 'utf8')
+// Git may check out source files with CRLF on Windows; the contracts below describe behavior, not the platform newline.
+const read = relative => fs.readFileSync(path.join(root, relative), 'utf8').replace(/\r\n/g, '\n')
 const notifications = read('src/hooks/notifications/useBackgroundNotifications.tsx')
 const app = read('src/App.tsx')
 const prompt = read('src/prompts.ts')

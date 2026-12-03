@@ -1655,7 +1655,7 @@ fn create_db_env_variable() {
 
 fn build_default_tray_menu(app_version: &str) -> SystemTrayMenu {
   let open_knapsack = CustomMenuItem::new("open_knapsack", "Open Knapsack");
-  let quick_note = CustomMenuItem::new("quick_note", "Quick Note");
+  let quick_note = CustomMenuItem::new("quick_note", "New Recording");
   let settings = CustomMenuItem::new("settings", "Settings");
   let version = CustomMenuItem::new("version", format!("Knapsack v{}", app_version)).disabled();
   let check_updates = CustomMenuItem::new("check_updates", "Check for updates");
@@ -1753,7 +1753,7 @@ fn update_tray_menu(app: AppHandle, groups: Vec<TrayMeetingGroup>) {
   }
 
   let open_knapsack = CustomMenuItem::new("open_knapsack", "Open Knapsack");
-  let quick_note = CustomMenuItem::new("quick_note", "Quick Note");
+  let quick_note = CustomMenuItem::new("quick_note", "New Recording");
   let settings = CustomMenuItem::new("settings", "Settings");
   let version = CustomMenuItem::new(
     "version",

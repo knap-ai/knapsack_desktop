@@ -40,6 +40,9 @@ interface NotetakerSidebarProps {
   currentTab: TabChoices
   onTabChange: (tab: TabChoices, subView?: 'meetings' | 'chat') => void
   onQuickNote: () => void
+  recordingActionLabel?: string
+  recordingActionPending?: boolean
+  recordingActionFailed?: boolean
   isAnyRecording?: boolean
   onConnectCalendar: () => void
   onMeetingSelect?: () => void
@@ -245,6 +248,9 @@ function NotetakerSidebar({
   onTabChange,
   onQuickNote,
   isAnyRecording = false,
+  recordingActionLabel = isAnyRecording ? 'Open recording' : 'New recording',
+  recordingActionPending = false,
+  recordingActionFailed = false,
   onConnectCalendar,
   onMeetingSelect,
   onMeetingChatSelect,
@@ -586,7 +592,9 @@ function NotetakerSidebar({
           </svg>
         </button>
         <div className="notetaker-sidebar__icon-bottom">
-          <button className="notetaker-sidebar__icon-btn notetaker-sidebar__record-action" onClick={onQuickNote} title={isAnyRecording ? 'Open recording' : 'Start recording'} aria-label={isAnyRecording ? 'Open recording' : 'Start recording'}>
+          <button className="notetaker-sidebar__icon-btn notetaker-sidebar__record-action" onClick={onQuickNote} title={recordingActionLabel} aria-label={recordingActionLabel}
+            disabled={recordingActionPending}
+            aria-busy={recordingActionPending}>
             {noteIcon}
           </button>
           <button
@@ -1340,16 +1348,21 @@ function NotetakerSidebar({
 
       {/* Bottom action bar */}
       <div className="notetaker-sidebar__bottom">
+        {recordingActionFailed && (
+          <p className="px-2 text-xs" role="status">Recording didn’t start. Check your microphone and retry.</p>
+        )}
         <div className="notetaker-sidebar__bottom-actions">
           <button
             className="notetaker-sidebar__bottom-action notetaker-sidebar__record-action"
             onClick={onQuickNote}
-            title={isAnyRecording ? 'Open recording' : 'Start recording'}
-            aria-label={isAnyRecording ? 'Open recording' : 'Start recording'}
+            title={recordingActionLabel}
+            aria-label={recordingActionLabel}
+            disabled={recordingActionPending}
+            aria-busy={recordingActionPending}
             data-testid="qa-record-action"
           >
             {noteIcon}
-            <span>{isAnyRecording ? 'Recording' : 'Record'}</span>
+            <span>{recordingActionLabel}</span>
           </button>
           <button
             className={`notetaker-sidebar__bottom-action ${isChatActive ? 'notetaker-sidebar__bottom-action--active' : ''}`}

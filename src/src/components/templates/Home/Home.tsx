@@ -375,13 +375,27 @@ function Home({
     }
   }, [])
 
-  // Listen for system tray events
+  // These entry points never use the selected calendar event.
+  const recordingActionPending = feed.adHocRecordingPhase === 'starting'
+  const recordingActionFailed = !isAnyRecording && feed.adHocRecordingPhase === 'failed'
+  const recordingActionLabel = recordingActionPending ? 'Starting…'
+    : isAnyRecording ? 'Open recording'
+    : recordingActionFailed ? 'Retry recording' : 'New recording'
   const quickNoteActionRef = useRef<() => void>(() => {})
   quickNoteActionRef.current = () => {
+    if (recordingActionPending) return
     setCurrentTab(TabChoices.Meeting)
     setMeetingSubView('meetings')
-    if (isAnyRecording) feed.handleClickRecording()
-    else feed.createNewMeeting()
+    if (isAnyRecording) {
+      void feed.handleClickRecording(recordingHandlers.activeRecordingThreadId).catch(() => {
+        handleErrorContact('Could not open the active recording. Try again.')
+      })
+    } else {
+      void feed.createNewMeeting(recordingActionFailed).then(started => {
+        // Startup is complete only after native acknowledges audio input.
+        if (started) recordingHandlers.setIsRecording(started.threadId, true)
+      }).catch(() => { /* the feed already surfaced the failure */ })
+    }
   }
   useEffect(() => {
     const unlistenQuickNote = listen('create_quick_note', () => quickNoteActionRef.current())
@@ -768,16 +782,10 @@ function Home({
               setCurrentTab(TabChoices.Library)
               selectLibraryWorkspace(ws)
             }}
-            onQuickNote={() => {
-              const selected = feed.currentFeedItem()
-              if (!isAnyRecording && selected?.getCalendarEvent()) {
-                setCurrentTab(TabChoices.Meeting)
-                setMeetingSubView('meetings')
-                void feed.startCalendarMeeting(selected, { openMeetingLink: true }).catch((error: unknown) => {
-                  console.error('Could not start selected calendar meeting', error)
-                })
-              } else quickNoteActionRef.current()
-            }}
+            onQuickNote={() => quickNoteActionRef.current()}
+            recordingActionLabel={recordingActionLabel}
+            recordingActionPending={recordingActionPending}
+            recordingActionFailed={recordingActionFailed}
             onConnectCalendar={() => onConnectAccountClick([ConnectionKeys.GOOGLE_CALENDAR])}
             onMeetingSelect={() => {
               clearMeetingChat()
@@ -1192,6 +1200,10 @@ Stay within your role: ${mountedChatAgent.personality}. Your chat history is pri
               {currentTab === TabChoices.Meeting && meetingSubView === 'meetings' && (
                 <MeetingsTabView
                   feed={feed}
+                  onRecordingAction={() => quickNoteActionRef.current()}
+                  recordingActionLabel={recordingActionLabel}
+                  recordingActionPending={recordingActionPending}
+                  recordingActionFailed={recordingActionFailed}
                   meetingChatRequest={meetingChatRequest}
                   addToLLMQueue={addToLLMQueue}
                   copyToClipboard={copyToClipboard}
