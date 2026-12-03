@@ -335,6 +335,18 @@ function sanitizeGoogleThinkingConfigContainer(params) {
 	const thinkingConfig = configObj.thinkingConfig;
 	if (!thinkingConfig || typeof thinkingConfig !== "object") return;
 	const thinkingConfigObj = thinkingConfig;
+	const gemini4 = normalizeLowercaseStringOrEmpty(params.modelId).match(/(?:^|\/)gemini-4-(hydrogen|neon|carbon)$/)?.[1];
+	if (gemini4) {
+		const raw = String(params.thinkingLevel ?? thinkingConfigObj.thinkingLevel ?? "").toUpperCase();
+		delete thinkingConfigObj.thinkingBudget;
+		if (raw === "OFF" || raw === "ADAPTIVE" || !raw) delete thinkingConfigObj.thinkingLevel;
+		else if (raw === "MINIMAL") thinkingConfigObj.thinkingLevel = "LOW";
+		else if (raw === "MAX" || raw === "XHIGH") thinkingConfigObj.thinkingLevel = gemini4 === "carbon" ? "HIGH" : "XHIGH";
+		else if (["LOW", "MEDIUM", "HIGH"].includes(raw)) thinkingConfigObj.thinkingLevel = raw;
+		else delete thinkingConfigObj.thinkingLevel;
+		if (Object.keys(thinkingConfigObj).length === 0) delete configObj.thinkingConfig;
+		return;
+	}
 	if (typeof params.modelId === "string" && isGemma4Model(params.modelId)) {
 		const normalizedThinkingLevel = normalizeGemma4ThinkingLevel(thinkingConfigObj.thinkingLevel);
 		const explicitMappedLevel = mapThinkLevelToGemma4ThinkingLevel(params.thinkingLevel);

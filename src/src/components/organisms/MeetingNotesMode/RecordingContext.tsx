@@ -41,6 +41,7 @@ export interface RecordingContextProps {
     saveTranscript: boolean,
     meeting: Meeting | undefined,
     eventId?: number,
+    onConfirmedStop?: () => void,
   ) => Promise<void>
   isAnyRecording: boolean
   pauseRecording: () => Promise<void>
@@ -320,26 +321,23 @@ export const RecordingProvider: React.FC<RecordingProviderProps> = ({ children }
     saveTranscript: boolean,
     meeting: Meeting | undefined,
     eventId?: number,
+    onConfirmedStop?: () => void,
   ) => {
     setIsPaused(false)
     console.info(`[Recording] stopRecording threadId=${threadId} frontendState=${isRecording(threadId)}`)
 
     // Always attempt to stop — don't gate on frontend state which can desync
-    const wasRecording = isRecording(threadId)
     setLoadingState(threadId, true)
-    let stopSucceeded = false
     let backendConfirmedStop = false
     try {
       await stopRecord(threadId, saveTranscript, eventId)
       console.info(`[Recording] stopRecord succeeded for threadId=${threadId}`)
       KNAnalytics.trackEvent('recording_stopped', { thread_id: threadId, save_transcript: saveTranscript })
       backendConfirmedStop = true
-      stopSucceeded = true
     } catch (err: any) {
       // If backend says "no recording in progress", that's OK — state was out of sync
       if (err?.message?.includes('No recording in progress')) {
         console.warn(`[Recording] Backend had no recording for threadId=${threadId}, clearing frontend state`)
-        stopSucceeded = true // Still clear state
       } else {
         console.error(`[Recording] stopRecording failed for threadId=${threadId}:`, err)
         logError(
@@ -365,7 +363,11 @@ export const RecordingProvider: React.FC<RecordingProviderProps> = ({ children }
     // A successful backend stop is authoritative and must always queue synthesis;
     // otherwise the transcript is saved but the meeting remains permanently blank.
     try {
-    if (stopSucceeded && (wasRecording || backendConfirmedStop)) {
+    if (onConfirmedStop) {
+      if (backendConfirmedStop) onConfirmedStop()
+      return
+    }
+    if (backendConfirmedStop) {
       // Reload persisted notes before synthesis. Automatic stop can arrive while
       // the newly mounted meeting view still has an empty notesMarkdown state;
       // using that stale value would drop autosaved user notes from the prompt.
@@ -383,7 +385,7 @@ export const RecordingProvider: React.FC<RecordingProviderProps> = ({ children }
       // A failed generation must expose Retry immediately. Do not await a
       // redundant refresh which could hang or replace a newer edit.
       setLoadingState(threadId, false)
-      void checkTranscriptSaved().catch(error => logError(error instanceof Error ? error : new Error(String(error)), { additionalInfo: 'Refreshing saved transcript status' }))
+      if (backendConfirmedStop) void checkTranscriptSaved().catch(error => logError(error instanceof Error ? error : new Error(String(error)), { additionalInfo: 'Refreshing saved transcript status' }))
     }
 
   }, [isRecording, setIsRecording, setLoadingState, generateNotes])

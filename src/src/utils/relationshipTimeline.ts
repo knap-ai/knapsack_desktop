@@ -60,26 +60,28 @@ export function buildRelationshipTimeline(
     seen.add(identity)
     const date = source.occurredAt && Number.isFinite(source.occurredAt) ? source.occurredAt : null
     const title = doc.documentName.trim() || 'Untitled saved item'
-    const topic = title
-      .replace(/^(?:(?:re|fw|fwd):\s*)+/i, '')
-      .trim()
-      .toLowerCase()
-    // Only exact subjects in the same local calendar week cluster. No fuzzy
-    // entity inference, cross-week recurring-meeting merge, or invented narrative.
-    const week = date ? new Date(date * 1000) : null
-    if (week) {
-      week.setHours(0, 0, 0, 0)
-      week.setDate(week.getDate() - ((week.getDay() + 6) % 7))
+    const account = source.account?.trim().toLowerCase() || null
+    // Exact Gmail thread identity can group several weeks without mixing
+    // mailboxes or collapsing the same recurring meeting across occurrences.
+    let thread: string | undefined
+    if (source.kind === 'email' && source.url && account) {
+      try {
+        const url = new URL(source.url)
+        if (url.protocol === 'https:' && url.hostname === 'mail.google.com' &&
+            !url.username && !url.password && url.searchParams.get('authuser')?.toLowerCase() === account) {
+          thread = url.hash.match(/^#all\/([^/?#]+)$/)?.[1]
+        }
+      } catch { /* Unverified links do not establish a common thread. */ }
     }
-    const key =
-      date && topic.split(/\s+/).length >= 2 ? `${week?.getTime()}:${topic}` : `document:${doc.id}`
+    const key = date && thread
+      ? JSON.stringify(['mail', account, thread, new Date(date * 1000).toISOString().slice(0, 7)])
+      : `document:${doc.id}`
     const rank = significance(doc)
     const current = groups.get(key)
     if (current) {
       current.sources.push({ document: doc, evidence: source })
       if (date && (!current.date || date < current.date)) current.date = date
       if (weight[rank] > weight[current.significance]) current.significance = rank
-      if (!current.summary && doc.summary) current.summary = doc.summary
     } else
       groups.set(key, {
         id: key,
@@ -90,6 +92,21 @@ export function buildRelationshipTimeline(
         significance: rank,
         sources: [{ document: doc, evidence: source }],
       })
+  }
+  for (const item of groups.values()) {
+    // Prioritize exact saved notes over descriptions on repeated calendar items.
+    // Keep separate full source statements rather than inventing transitions.
+    const ranked = [...item.sources].sort((a, b) =>
+      Number(b.evidence.kind === 'meeting') - Number(a.evidence.kind === 'meeting') ||
+      (b.evidence.occurredAt ?? 0) - (a.evidence.occurredAt ?? 0))
+    const excerpts: string[] = []
+    for (const { document } of ranked) {
+      const summary = document.summary?.trim()
+      if (summary && !excerpts.includes(summary) && excerpts.join('\n').length + summary.length <= 1000)
+        excerpts.push(summary)
+      if (excerpts.length === 3) break
+    }
+    item.summary = excerpts.join('\n') || null
   }
   return [...groups.values()].sort(
     (a, b) => (a.date ?? Infinity) - (b.date ?? Infinity) || a.id.localeCompare(b.id),

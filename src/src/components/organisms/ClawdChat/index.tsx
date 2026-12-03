@@ -1,3 +1,4 @@
+import { selectedDeveloperChatRepo } from 'src/utils/developerChatRepo'
 import { useAssistantControls } from './useAssistantControls'
 import ChatSelectionActions from './ChatSelectionActions'
 import { useAutoGrowingComposer } from './useAutoGrowingComposer'
@@ -19,7 +20,8 @@ import {
   normalizeOpenAIModelSelection,
 } from 'src/utils/openaiModelSelection'
 import { GEMINI_MODELS } from 'src/utils/geminiModels'
-import { privacyModeStatus } from 'src/utils/privacyMode'
+import { privacyInferenceBoundary, privacyModeIsChanging, privacyModeStatus } from 'src/utils/privacyMode'
+import { configuredInferenceDescription, inferenceSessionContext, isInferenceQuestion, nextInferenceSession } from 'src/utils/inferenceSession'
 import { SLACK_GUIDED_SETUP_PROMPT } from 'src/utils/slackGuidedSetup'
 import './style.scss'
 import { buildChatSeedHistory } from 'src/utils/chatSeedHistory'
@@ -268,10 +270,10 @@ function extractPromptActions(md: string): { cleaned: string; actions: PromptAct
 }
 
 // Convert raw API/JSON error messages into user-friendly text
-function getActiveModelLabel(): string {
+function getActiveModelLabel(fallbackProvider = 'anthropic', fallbackModel = ''): string {
   // Default to 'anthropic' — it is the primary onboarding provider.
   // 'openai' as fallback caused Anthropic-only users to see "openai/gpt-5.4 rate limited".
-  const provider = localStorage.getItem('moltbot_active_provider') || 'anthropic'
+  const provider = localStorage.getItem('moltbot_active_provider') || fallbackProvider
   const modelKeys: Record<string, string> = {
     openai: 'moltbot_openai_model',
     anthropic: 'moltbot_anthropic_model',
@@ -283,7 +285,7 @@ function getActiveModelLabel(): string {
     ollama: 'moltbot_ollama_model',
     xai: 'moltbot_xai_model',
   }
-  const model = localStorage.getItem(modelKeys[provider] || '') || ''
+  const model = localStorage.getItem(modelKeys[provider] || '') || (provider === fallbackProvider ? fallbackModel : '')
   if (model) return `${provider}/${model}`
   return provider
 }
@@ -2084,6 +2086,8 @@ export default function ClawdChat({ onNotesEditRequest, active = true, foregroun
   const sharedScopeRef = useRef<SharingBinding | null>(null)
   const sharedBusyRef = useRef(false)
   const sharedSessionRef = useRef<string | null>(null)
+  const inferenceSessionRef = useRef<ReturnType<typeof nextInferenceSession> | null>(privacyInferenceBoundary())
+  const lastDispatchedInferenceRef = useRef(getActiveModelLabel())
   const sharedChatEpoch = useRef(0)
   const localConversationBeforeSharing = useRef<Msg[] | null>(null)
   const [chatFindOpen, setChatFindOpen] = useState(false)
@@ -3980,7 +3984,12 @@ export default function ClawdChat({ onNotesEditRequest, active = true, foregroun
   }, [])
 
   useEffect(() => {
-    const refresh = () => { void syncProviderSelectionFromBackend() }
+    const refresh = () => {
+      const next = syncProviderSelectionFromBackend().finally(() => {
+        if (providerSelectionRefreshRef.current === next) providerSelectionRefreshRef.current = null
+      })
+      providerSelectionRefreshRef.current = next
+    }
     window.addEventListener('provider-settings-changed', refresh)
     window.addEventListener('privacy-mode-changed', refresh)
     return () => { window.removeEventListener('provider-settings-changed', refresh); window.removeEventListener('privacy-mode-changed', refresh) }
@@ -4891,15 +4900,42 @@ export default function ClawdChat({ onNotesEditRequest, active = true, foregroun
     }
   }, [pushAssistant])
 
+  // Never carry an old, possibly oversized runtime context across a privacy
+  // change or a fresh-conversation request. Keep past messages visible.
+  const startFreshInferenceSession = useCallback((boundary?: ReturnType<typeof nextInferenceSession> | null) => {
+    inferenceSessionRef.current = boundary ?? nextInferenceSession(crypto.randomUUID(), Date.now())
+    ++sharedChatEpoch.current
+    abortControllerRef.current?.abort()
+    abortControllerRef.current = null
+    if (thinkingIntervalRef.current) {
+      clearInterval(thinkingIntervalRef.current)
+      thinkingIntervalRef.current = null
+    }
+    queuedMessagesRef.current = []
+    setQueuedMessages([])
+    setHasQueuedMessage(false)
+    setReplyToMsg(null)
+    setAttachedFiles([])
+    setThinkingMessage(null)
+    setBusy(false)
+  }, [])
+
+  useEffect(() => {
+    const onPrivacyChanging = () => startFreshInferenceSession(privacyInferenceBoundary())
+    window.addEventListener('privacy-mode-changing', onPrivacyChanging)
+    return () => window.removeEventListener('privacy-mode-changing', onPrivacyChanging)
+  }, [startFreshInferenceSession])
+
   // Clear chat history and start fresh
   const clearHistory = useCallback(() => {
+    startFreshInferenceSession()
     setQuoteGeneration(value => value + 1)
     localStorage.removeItem(chatHistoryStorage)
     setMsgs(welcomeMessages)
     setStudioConnectorSuggestion(null)
     pendingStudioConnectorSuggestionRef.current = null
     autoTriggeredBriefingRef.current = false
-  }, [chatHistoryStorage, welcomeMessages])
+  }, [chatHistoryStorage, welcomeMessages, startFreshInferenceSession])
 
   useEffect(() => {
     const model = {
@@ -5253,6 +5289,15 @@ export default function ClawdChat({ onNotesEditRequest, active = true, foregroun
 
   const doSend = async (text: string, attachmentOverride?: Attachment[], explicitComposerAction = false) => {
     if (!chatMountedRef.current) return
+    if (privacyModeIsChanging() || savingKey) {
+      pushAssistant('Inference settings are updating. Send your message once the new route is shown.')
+      return
+    }
+    if (/^\/(new|reset)$/i.test(text.trim()) && !(attachmentOverride?.length || attachedFiles.length)) {
+      startFreshInferenceSession()
+      pushAssistant('Started a fresh conversation. Earlier messages are still visible but won’t be sent as context.')
+      return
+    }
     const quoteScopeAtSend = quoteConversationRef.current
     if (attachmentOverride?.some(file => file.chatQuote && file.chatQuote.conversationId !== quoteScopeAtSend)) return
     const currentAttachments = chatAttachmentsForSend(attachmentOverride ?? attachedFiles, quoteScopeAtSend, explicitComposerAction || !!attachmentOverride)
@@ -5272,16 +5317,20 @@ export default function ClawdChat({ onNotesEditRequest, active = true, foregroun
     // A persisted background chat may have stale provider/model state until it
     // becomes active. Wait for that activation refresh before snapshotting the
     // provider so fast clicks and programmatic sends cannot use the old model.
-    if (providerSelectionRefreshRef.current) {
-      await providerSelectionRefreshRef.current
+    let refresh = providerSelectionRefreshRef.current
+    while (refresh) {
+      await refresh
+      const latest = providerSelectionRefreshRef.current
+      refresh = latest === refresh ? null : latest
     }
-    if (executionEpoch !== sharedChatEpoch.current || quoteScopeAtSend !== quoteConversationRef.current) return
+    if (privacyModeIsChanging() || savingKey || executionEpoch !== sharedChatEpoch.current || quoteScopeAtSend !== quoteConversationRef.current) return
 
     // Execution modes and tone are global preferences. Snapshot localStorage
     // at send time so a retained chat can never use permissions disabled in a
     // different chat before this instance re-rendered.
     const advancedModeAtSend = localStorage.getItem(ADVANCED_MODE_STORAGE) === 'true'
     const developerModeAtSend = localStorage.getItem(DEVELOPER_MODE_STORAGE) === 'true'
+    const developerRepoAtSend = selectedDeveloperChatRepo(localStorage, userEmail, developerModeAtSend, scopedInlineChat, text, detectBuildIntent(text))
     const storedAutonomyMode = localStorage.getItem(AUTONOMY_MODE_STORAGE)
     const autonomyModeAtSend: AutonomyMode =
       storedAutonomyMode === 'assist' || storedAutonomyMode === 'autonomous'
@@ -5289,7 +5338,8 @@ export default function ClawdChat({ onNotesEditRequest, active = true, foregroun
         : 'autonomous'
     const selectedToneAtSend = localStorage.getItem(TONE_STORAGE) || 'snarky'
     const voiceEnabledAtSend = localStorage.getItem(VOICE_MODE_STORAGE) === 'true'
-    const privacyModeEnabledAtSend = privacyModeStatus().enabled
+    const privacyAtSend = privacyModeStatus()
+    const privacyModeEnabledAtSend = privacyAtSend.enabled
 
     // Cancel any pending "Run in Terminal" auto-follow-up since the user
     // (or another trigger) is already sending a message.
@@ -5309,6 +5359,13 @@ export default function ClawdChat({ onNotesEditRequest, active = true, foregroun
     if (slashEvent) {
       console.log(`🔔 Triggering command: ${text}`)
       await emit(slashEvent, {})
+      return
+    }
+
+    if (isInferenceQuestion(visibleText) && currentAttachments.length === 0 && !replyToMsg) {
+      const provider = localStorage.getItem(ACTIVE_PROVIDER_STORAGE) || confirmedProvider
+      pushUser(visibleText)
+      pushAssistant(configuredInferenceDescription(privacyAtSend.inference, provider, getActiveModelLabel(confirmedProvider, confirmedModelId)))
       return
     }
 
@@ -5393,6 +5450,13 @@ export default function ClawdChat({ onNotesEditRequest, active = true, foregroun
           )
       return m ? `${providerAtSend}/${m}` : providerAtSend
     })()
+    // OpenClaw keeps provider overrides on existing sessions. A selection
+    // changed only within the same privacy mode must also get a fresh session.
+    const confirmedRoute = getActiveModelLabel(confirmedProvider, confirmedModelId)
+    if (lastDispatchedInferenceRef.current !== confirmedRoute) {
+      inferenceSessionRef.current = nextInferenceSession(crypto.randomUUID(), Date.now())
+      lastDispatchedInferenceRef.current = confirmedRoute
+    }
     const selectedModelForProvider = activeModelAtSend.includes('/')
       ? activeModelAtSend.split('/').slice(1).join('/')
       : ''
@@ -5808,6 +5872,10 @@ ${context.text}`
           }
         }
 
+        if (developerRepoAtSend) {
+          actualText = `Selected developer repository: ${developerRepoAtSend}. Use this repository for codebase questions unless the user explicitly names a different target. Verify the exact repository, ref, and read access before making claims. This is a selection hint, not GitHub authorization, approval to change code, or proof of access.\n\n${actualText}`
+        }
+
         if (contextPrefix?.trim()) {
           const personaContext = truncateWithNotice(
             contextPrefix.trim(),
@@ -5868,13 +5936,18 @@ ${actualText}`
         if (executionEpoch !== sharedChatEpoch.current || controller.signal.aborted) throw new DOMException('Conversation changed', 'AbortError')
         actualText = capInlineChatContext(actualText)
 
+        const inferenceSession = inferenceSessionRef.current
+        const { sessionId: chatSession, history: seedMessages } = inferenceSessionContext(
+          sharedSessionRef.current || sessionId, msgs, inferenceSession,
+        )
+
         // Build request with optional attachments
         const requestBody: Record<string, any> = {
           provider: providerAtSend,
           model: selectedModelForProvider,
           text: actualText || 'Please analyze the attached files.',
-          sessionId: sharedSessionRef.current || sessionId,
-          seedHistory: buildChatSeedHistory(msgs),
+          sessionId: chatSession,
+          seedHistory: buildChatSeedHistory(seedMessages),
           tone: selectedToneAtSend,
           tonePrompt,
           voiceMode: voiceEnabledAtSend, // Signal backend to be more concise for voice output
@@ -5883,7 +5956,7 @@ ${actualText}`
           developerMode: developerModeAtSend, // When true, enables Sentry scanning, error log analysis, and auto-PR creation
           userEmail: userEmail || '', // For direct email sending via send_email tool
           userName: userName || '', // Sender display name for emails
-          memoryNotes: trimMemoryNotes(getAgentMemory(`knapsack-chat:${chatId}`)), // Persistent per-agent context
+          memoryNotes: inferenceSession ? [] : trimMemoryNotes(getAgentMemory(`knapsack-chat:${chatId}`)),
         }
 
         // Add attachments if present
@@ -5911,7 +5984,7 @@ ${actualText}`
         const requiresHarness = chatId.startsWith('group-') || chatId === 'onboarding-slack'
         let useDirectChat = !requiresHarness && (
           (isSmartPrompt && usedNativeEmailCalendarContext) ||
-          shouldUseDirectMeetingContext(visibleText)
+          shouldUseDirectMeetingContext(visibleText, chatId)
         )
 
         if (!useDirectChat) {
@@ -5940,7 +6013,7 @@ ${actualText}`
               // mistake context inventory entries for the user's request.
               userText: visibleText,
               requestOrigin: notificationText ? 'notification' : 'chat',
-              sessionId: sharedSessionRef.current || sessionId,
+              sessionId: chatSession,
               seedHistory: requestBody.seedHistory,
               noFallback: requiresHarness,
               ...(requiresHarness && agentTeamMembers && agentTeamMembers.length >= 2 && {
@@ -6153,7 +6226,7 @@ ${actualText}`
               }
               onAssistantMessage?.(chatId)
               // Persist a summary so future sessions have cross-session context.
-              if (!sharedScopeRef.current) saveAgentMemory(`knapsack-chat:${chatId}`, out.reply)
+              if (!sharedScopeRef.current && !inferenceSession) saveAgentMemory(`knapsack-chat:${chatId}`, out.reply)
             } else {
               pushAssistant(
                 appendSupportDiagnosticsAction(
@@ -6252,7 +6325,7 @@ ${actualText}`
   queueMessageRef.current = stableQueueMessage
 
   const steerQueuedPrompt = async (queued: QueuedDraft) => {
-    if (steeringQueuedRef.current || !busy) return
+    if (privacyModeIsChanging() || steeringQueuedRef.current || !busy) return
     if (queued.attachments.length) { setQueueSteerMessage('Keep attached files queued for a separate turn; steering currently supports text.'); return }
     steeringQueuedRef.current = true
     setSteeringQueued(true)
@@ -6262,7 +6335,7 @@ ${actualText}`
     try {
       const response = await fetch(apiUrl('/api/clawd/agent-steer'), {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId: sharedSessionRef.current || sessionId, text: queued.text, idempotencyKey: id }),
+        body: JSON.stringify({ sessionId: inferenceSessionContext(sharedSessionRef.current || sessionId, [], inferenceSessionRef.current).sessionId, text: queued.text, idempotencyKey: id }),
       })
       const result = await response.json()
       if (!response.ok || !result.accepted) throw new Error(result.message || 'This turn cannot accept steering. Your prompt is still queued.')
@@ -8936,7 +9009,7 @@ ${actualText}`
 
                 const models = p.id === 'openai' ? OPENAI_MODELS
                   : p.id === 'anthropic' ? ANTHROPIC_MODELS
-                  : p.id === 'gemini' ? GEMINI_MODELS
+                  : p.id === 'gemini' ? GEMINI_MODELS.filter(model => !model.apiKeyOnly || savedProviderKeys.gemini || (selectedProvider === 'gemini' && Boolean(apiKey.trim())))
                   : p.id === 'xai' ? XAI_MODELS
                   : p.id === 'openrouter' ? OPENROUTER_MODELS
                   : p.id === 'trustedrouter' ? TRUSTEDROUTER_MODELS

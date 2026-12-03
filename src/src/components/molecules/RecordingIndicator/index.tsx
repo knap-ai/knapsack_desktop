@@ -115,9 +115,10 @@ function RecordingIndicator() {
         style={{
           display: 'flex',
           alignItems: 'center',
-          gap: 7,
-          padding: '5px 10px',
-          borderRadius: 24,
+          flexDirection: 'column',
+          gap: 5,
+          padding: '7px 6px',
+          borderRadius: 18,
           background: '#ffffff',
           boxShadow: '0 4px 20px rgba(0,0,0,0.12), 0 1px 4px rgba(0,0,0,0.08), 0 0 0 1px rgba(0,0,0,0.04)',
           fontFamily: "'Inter', -apple-system, sans-serif",
@@ -161,6 +162,7 @@ function RecordingIndicator() {
             color: '#333333',
             fontVariantNumeric: 'tabular-nums',
             minWidth: 38,
+            textAlign: 'center',
           }}
         >
           {formatElapsed(elapsed)}
@@ -169,6 +171,7 @@ function RecordingIndicator() {
         {/* Stop button */}
         <button
           onClick={handleStop}
+          aria-label="Stop recording"
           disabled={stopPending}
           style={{
             display: 'flex',

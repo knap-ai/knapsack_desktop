@@ -108,6 +108,7 @@ function incidentHook(options = {}) {
   const states = []; let cursor = 0, queued; const refs=[]; let refCursor=0
   const effects = { writes: [], deleted: 0, finished: 0 }
   const modules = {
+    "src/utils/meetingTemplateProvenance": utility("meetingTemplateProvenance"),
     'src/utils/notesGenerationAdmission': admissionUtility,
     'src/utils/profileScope':{getProfileRevision:()=>0,PROFILE_CHANGED_EVENT:'fixture-profile-changed'},'src/utils/nameCorrections':{readCorrections:()=>[],spellingContext:()=>'',CORRECTIONS_CHANGED:'fixture-spellings'},'src/utils/meetingSpeakerIdentity': utility('meetingSpeakerIdentity'),
     'src/utils/notesSave':utility('notesSave'),
@@ -381,4 +382,59 @@ test('actual post-stop source read refuses if view is closed or changed before i
   await assert.rejects(reading,/meeting notes or account changed/i)
   assert.equal(f.state.editor,'stale editor')
   assert.equal(f.state.writes,0)
+})
+
+function stopReceiptFixture() {
+  const source = fs.readFileSync(path.join(__dirname, '../src/components/organisms/MeetingNotesMode/finalizedNotesHandoff.ts'), 'utf8')
+  const out = {}
+  vm.runInNewContext(ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText, { exports: out, require: () => ({ PROFILE_CHANGED_EVENT: 'fixture-profile-changed' }) })
+  return out.createFinalizedNotesHandoff()
+}
+test('late native Stop reaches a replacement view and writes one normal note from the latest manual draft', async () => {
+  const handoff = stopReceiptFixture()
+  const owner = { uuid: 'fixture-a', email: 'a@example.test', profileRevision: 7 }
+  const initial = handoff.subscribe(() => assert.fail('Obsolete view must not receive Stop'))
+  initial()
+  let nativeStopComplete
+  const stop = new Promise(resolve => { nativeStopComplete = resolve })
+  const nativeResult = stop.then(() => handoff.confirmed(303, owner))
+  assert.equal(handoff.peek(303), undefined)
+  nativeStopComplete()
+  await nativeResult
+  const receipt = handoff.peek(303)
+  assert.equal(handoff.peek(304), undefined)
+  assert.equal(handoff.claim(receipt, { ...owner, uuid: 'fixture-b' }), false)
+  assert.equal(handoff.claim(receipt, { ...owner, profileRevision: 8 }), false)
+  assert.equal(handoff.peek(303), receipt)
+  assert.equal(handoff.claim(receipt, owner), true)
+  assert.equal(handoff.claim(receipt, owner), false)
+  const normalNotes = new Map()
+  const fixture = incidentHook({ save: async init => {
+    const value = JSON.parse(init.body)
+    normalNotes.set(value.thread_id, value.notes)
+    return { ok: true, json: async () => ({ success: true }) }
+  } })
+  const pending = fixture.render().synthesizeContent(receipt.threadId, 'Latest manual notes', undefined, 'save', () => true)
+  await flush()
+  assert.equal(fixture.queue().additionalDocuments.find(d => d.title === 'User Notes').content, 'Latest manual notes')
+  await fixture.queue().messageFinishCallback('Completed notes with latest manual points')
+  await pending
+  assert.equal(fixture.effects.writes.length, 1)
+  assert.equal(normalNotes.get(303), 'Completed notes with latest manual points')
+  assert.equal(handoff.peek(303), undefined)
+})
+
+test('late generation cannot write when the source draft changed', async () => {
+  const fixture = incidentHook()
+  let unchanged = true
+  const pending = fixture.render().synthesizeContent(305, 'Manual draft', undefined, 'save', () => unchanged)
+  pending.catch(() => {})
+  await flush()
+  unchanged = false
+  await fixture.queue().messageFinishCallback('Stale synthesis')
+  await assert.rejects(pending, /Notes changed during generation/)
+  assert.equal(fixture.effects.writes.length, 0)
+  assert.equal(fixture.effects.deleted, 0)
 })

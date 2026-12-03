@@ -2,15 +2,19 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs/promises')
 const { transform } = require('esbuild')
-async function run(candidates, inference, request) {
-  const source = (await fs.readFile(`${__dirname}/../src/utils/privacyProviderSelection.ts`, 'utf8')).replace(/\r?\n/g, '\r\n').replace(/^import[^\r\n]*(?:\r?\n|$)/gm, '').replace('export async function', 'async function')
-  const {code} = await transform(source, {loader:'ts',format:'cjs',define:{'import.meta.env':'{}'}})
+async function run(candidates, inference, request, lastProvider = null) {
+  const withoutImports = source => source.replace(/^import[^\r\n]*(?:\r?\n|$)/gm, '').replace(/^export /gm, '')
+  const files = await Promise.all([
+    fs.readFile(`${__dirname}/../src/utils/inferenceSession.ts`, 'utf8'),
+    fs.readFile(`${__dirname}/../src/utils/privacyProviderSelection.ts`, 'utf8'),
+  ])
+  const {code} = await transform(files.map(withoutImports).join('\n'), {loader:'ts',format:'cjs',define:{'import.meta.env':'{}'}})
   const saved=[],events=[]
   const select = new Function('invoke','isLocalModelTag','fetch','localStorage','window',code+'\nreturn selectPrivacyProvider;')(
     async name=>{assert.equal(name,'privacy_provider_candidates');return candidates},
     name=>!name.includes('cloud'),
     async (url, opts={})=>request(new URL(url).pathname,opts.body?JSON.parse(opts.body):null),
-    {setItem:(...args)=>saved.push(args)}, {dispatchEvent:event=>events.push(event.type)},
+    {getItem:key=>key===`knap.last-provider.${inference}`?lastProvider:null,setItem:(...args)=>saved.push(args)}, {dispatchEvent:event=>events.push(event.type)},
   )
   return { selected:await select(inference),saved,events }
 }
@@ -42,4 +46,10 @@ test('no eligible routes leaves the chosen privacy policy intact',async()=>{
   const result=await run([],'zero-retention',()=>assert.fail('No fallback network call'))
   assert.equal(result.selected,null)
   assert.deepEqual(result.saved,[])
+})
+
+test('a returning mode prefers its last still-eligible provider, never an excluded one', async () => {
+  const candidates = [{provider:'knapsack',model:'auto'},{provider:'trustedrouter',model:'trustedrouter/zdr'}]
+  assert.equal((await run([...candidates],'zero-retention',()=>ok({}),'trustedrouter')).selected,'trustedrouter')
+  assert.equal((await run([...candidates],'zero-retention',()=>ok({}),'openai')).selected,'knapsack')
 })

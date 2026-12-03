@@ -63,6 +63,10 @@ interface InsightsState {
 
 interface MeetingsTabViewProps {
   feed: IFeed
+  onRecordingAction?: () => void
+  recordingActionLabel?: string
+  recordingActionPending?: boolean
+  recordingActionFailed?: boolean
   meetingChatRequest?: { threadId: number; nonce: number }
   addToLLMQueue: (item: LLMParams) => void
   copyToClipboard: (text: string) => void
@@ -81,6 +85,10 @@ interface MeetingsTabViewProps {
 
 const MeetingsTabView = ({
   feed,
+  onRecordingAction,
+  recordingActionLabel = 'New recording',
+  recordingActionPending = false,
+  recordingActionFailed = false,
   meetingChatRequest,
   addToLLMQueue,
   copyToClipboard,
@@ -437,10 +445,13 @@ const MeetingsTabView = ({
                 <div className="MeetingsTabView__welcome-actions">
                   <button
                     className="MeetingsTabView__quick-note-btn"
-                    onClick={() => feed.createNewMeeting()}
+                    onClick={onRecordingAction ?? (() => { void feed.createNewMeeting().catch(() => {}) })}
+                    disabled={recordingActionPending}
+                    aria-busy={recordingActionPending}
                   >
-                    + Quick note
+                    {recordingActionLabel}
                   </button>
+                  {recordingActionFailed && <p role="status">Recording didn’t start. Check your microphone and retry.</p>}
                 </div>
                 {/* Calendar connection prompt */}
                 {connections && !hasCalendarCapability(connections) && onConnectCalendar && (

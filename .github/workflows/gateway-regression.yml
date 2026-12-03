@@ -170,3 +170,4 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml audio::permission::resource_tests -- --test-threads=1
           cargo test --manifest-path src-tauri/Cargo.toml utils::runtime::tests -- --test-threads=1
           cargo test --manifest-path src-tauri/Cargo.toml llm::use_cases::gemini_oauth -- --nocapture
+          cargo test --manifest-path src-tauri/Cargo.toml llm::prompt::notes_preparation_tests -- --nocapture

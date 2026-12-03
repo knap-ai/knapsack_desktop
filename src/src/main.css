@@ -276,9 +276,10 @@ html, body {
   gap: 16px;
 }
 
-.notetaker-note__heading-layout { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.notetaker-note__heading-layout { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; min-width: 0; }
 .notetaker-note__heading-layout > div { min-width: 0; }
-.notetaker-note__record-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.notetaker-note__heading-layout > :first-child { flex: 1 1 230px; }
+.notetaker-note__record-controls { display: flex; flex: 0 1 auto; max-width: 100%; flex-wrap: wrap; align-items: center; gap: 6px; }
 .notetaker-note__record-controls .record-control-panel { margin-left: 0; order: -1; }
 .meeting-link-unavailable { font-size: 12px; color: #77716e; }
 .notetaker-note__record-controls button, .meeting-link-button { min-height: 36px; }

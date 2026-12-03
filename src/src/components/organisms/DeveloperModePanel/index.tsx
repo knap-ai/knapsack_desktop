@@ -6,6 +6,7 @@ import BusinessContextReader from './BusinessContextReader'
 import AgentTeamPanel from './AgentTeamPanel'
 import QASuitePanel from './QASuitePanel'
 import GitHubConnect from './GitHubConnect'
+import { bindDeveloperChatRepo, isDeveloperChatRepo } from 'src/utils/developerChatRepo'
 
 const API_BASE = 'http://127.0.0.1:8897'
 const KN_GMAIL_SEARCH = API_BASE + '/api/knapsack/gmail_search'
@@ -421,11 +422,12 @@ function loadActiveRepo(): string {
   return localStorage.getItem('kn_dev_mode_active_repo') || DEFAULT_REPO
 }
 
-function saveActiveRepo(repo: string) {
+function saveActiveRepo(repo: string, userEmail?: string) {
   localStorage.setItem('kn_dev_mode_active_repo', repo)
+  bindDeveloperChatRepo(localStorage, userEmail, repo)
 }
 
-export const DeveloperModePanel = ({ onInitiateSession, userEmail: _userEmail, proactiveMode }: DeveloperModePanelProps) => {
+export const DeveloperModePanel = ({ onInitiateSession, userEmail, proactiveMode }: DeveloperModePanelProps) => {
   const [scanning, setScanning] = useState(false)
   const [scanResults, setScanResults] = useState<DevScanResult[]>([])
   const [autoScanEnabled, setAutoScanEnabled] = useState(() => {
@@ -864,7 +866,7 @@ export const DeveloperModePanel = ({ onInitiateSession, userEmail: _userEmail, p
   const handleAddRepo = useCallback(() => {
     const repo = newRepoInput.trim()
     // Accept owner/repo format
-    if (!repo || !/^[\w.-]+\/[\w.-]+$/.test(repo)) return
+    if (!isDeveloperChatRepo(repo)) return
     if (githubRepos.includes(repo)) {
       setNewRepoInput('')
       setShowRepoInput(false)
@@ -874,10 +876,10 @@ export const DeveloperModePanel = ({ onInitiateSession, userEmail: _userEmail, p
     setGithubRepos(updated)
     saveGithubRepos(updated)
     setActiveRepo(repo)
-    saveActiveRepo(repo)
+    saveActiveRepo(repo, userEmail)
     setNewRepoInput('')
     setShowRepoInput(false)
-  }, [newRepoInput, githubRepos])
+  }, [newRepoInput, githubRepos, userEmail])
 
   const handleRemoveRepo = useCallback((repo: string) => {
     if (repo === DEFAULT_REPO) return // Can't remove the default
@@ -887,14 +889,14 @@ export const DeveloperModePanel = ({ onInitiateSession, userEmail: _userEmail, p
     saveGithubRepos(updated)
     if (activeRepo === repo) {
       setActiveRepo(updated[0])
-      saveActiveRepo(updated[0])
+      saveActiveRepo(updated[0], userEmail)
     }
-  }, [githubRepos, activeRepo])
+  }, [githubRepos, activeRepo, userEmail])
 
   const handleSelectRepo = useCallback((repo: string) => {
     setActiveRepo(repo)
-    saveActiveRepo(repo)
-  }, [])
+    saveActiveRepo(repo, userEmail)
+  }, [userEmail])
 
   const toggleAutoScan = useCallback(() => {
     const next = !autoScanEnabled
@@ -1748,14 +1750,14 @@ export const DeveloperModePanel = ({ onInitiateSession, userEmail: _userEmail, p
             <button
               className="DevModePanel__repoConfirmBtn"
               onClick={handleAddRepo}
-              disabled={!newRepoInput.trim() || !/^[\w.-]+\/[\w.-]+$/.test(newRepoInput.trim())}
+              disabled={!isDeveloperChatRepo(newRepoInput.trim())}
             >
               Add
             </button>
           </div>
         )}
         <div className="DevModePanel__settingHint">
-          Bugs and PRs will target the selected repository
+          Select a repository to ground this account’s developer chats. Selection does not grant access or approve changes.
         </div>
       </div>
 

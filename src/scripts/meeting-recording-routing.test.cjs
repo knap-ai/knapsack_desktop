@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 
-const source = file => fs.readFileSync(path.join(__dirname, '..', 'src', file), 'utf8')
+const source = file => fs.readFileSync(path.join(__dirname, '..', 'src', file), 'utf8').replace(/\r\n/g, '\n')
 
 test('calendar reads recover stale linked accounts and notify the renderer', () => {
   const search = source('../src-tauri/src/search.rs')
@@ -33,7 +33,12 @@ test('record action is immediate and meeting chats stay attached to meetings', (
   )
   const notes = source('components/organisms/MeetingNotesMode/index.tsx')
   const panel = source('components/organisms/MeetingNotesMode/MeetingChatPanel.tsx')
-  assert.match(home, /if \(isAnyRecording\) feed\.handleClickRecording\(\)[\s\S]*?else feed\.createNewMeeting\(\)/)
+  const action = home.slice(home.indexOf('quickNoteActionRef.current ='), home.indexOf("listen('create_quick_note'"))
+  assert.match(action, /if \(recordingActionPending\) return/)
+  assert.match(action, /if \(isAnyRecording\)[\s\S]*?handleClickRecording\(recordingHandlers.activeRecordingThreadId\)/)
+  assert.match(action, /else \{[\s\S]*?createNewMeeting\(recordingActionFailed\)/)
+  assert.doesNotMatch(action, /currentFeedItem|startCalendarMeeting|getCalendarEvent/)
+  assert.match(home, /onQuickNote=\{\(\) => quickNoteActionRef.current\(\)\}/)
   assert.match(sidebar, /data-testid="qa-record-action"/)
   assert.match(sidebar, /Recent recordings/)
   assert.match(meetingChatButton, /moltbot_chat_history:meeting:/)
@@ -82,14 +87,10 @@ test('follow-up drafts use meeting substance and exclude all of the user identit
   }
 })
 
-test('meeting selection keeps the current window size until recording starts', () => {
+test('meeting selection and recording transitions keep the current window size', () => {
   const notes = source('components/organisms/MeetingNotesMode/index.tsx')
   assert.match(notes, /const isMeetingRecording = recordingHandlers\.isRecording\(thread\.id\)/)
-  assert.match(
-    notes,
-    /useEffect\(\(\) => \{\s*if \(!isMeetingRecording\) return\s*return enterMeetingWindowLayout\(\)\s*\}, \[isMeetingRecording\]\)/,
-  )
-  assert.doesNotMatch(notes, /useEffect\(\(\) => enterMeetingWindowLayout\(\), \[\]\)/)
+  assert.doesNotMatch(notes, /enterMeetingWindowLayout|\.setFullscreen\s*\(|\.maximize\s*\(|\.setSize\s*\(|\.setPosition\s*\(/)
 })
 
 test('upcoming meetings produce a native reminder without requiring proactive mode', () => {
@@ -132,7 +133,9 @@ test('meeting chat handle resizes, toggles, and persists panel height', () => {
 test('inline meeting chat owns the visible recording surface', () => {
   const notes = source('components/organisms/MeetingNotesMode/index.tsx')
   const spotlight = source('../src-tauri/src/spotlight.rs')
-  assert.match(notes, /!recordingHandlers\.isAnyRecording \|\| \(isMeetingRecording && isMeetingChatOpen\)\s*\? 'hide_recording_indicator'\s*:\s*'restore_recording_indicator'/)
+  assert.match(notes, /!recordingHandlers\.isAnyRecording \|\| \(isMeetingRecording && focused\)\s*\? 'hide_recording_indicator'\s*:\s*'restore_recording_indicator'/)
+  assert.match(notes, /window.addEventListener\('focus', onFocus\)/)
+  assert.match(notes, /window.addEventListener\('blur', onBlur\)/)
   assert.match(notes, /recordingHandlers\.isAnyRecording/)
   assert.match(notes, /void invoke\(command\)\.catch\(\(\) => \{\}\)/)
   assert.match(notes, /if \(isAnyRecordingRef\.current\) \{\s*void invoke\('restore_recording_indicator'\)\.catch\(\(\) => \{\}\)/)
@@ -186,9 +189,105 @@ test('explicit meeting starts open the event link while automatic capture stays 
   assert.match(notes, /const handleRecordClick = \(isStart: boolean\) => isStart\s*\? startCalendarRecordingAction\(meeting/)
   assert.match(app, /feedRef\.current\.startCalendarMeeting\(item, \{ openMeetingLink: true \}\)/)
   const home = source('components/templates/Home/Home.tsx')
-  assert.match(home, /selected\?\.getCalendarEvent\(\)/)
-  assert.match(home, /feed\.startCalendarMeeting\(selected, \{ openMeetingLink: true \}\)/)
+  assert.doesNotMatch(home, /startCalendarMeeting\(selected, \{ openMeetingLink: true \}\)/)
   const automaticCapture = app.slice(app.indexOf('const beginAutomaticMeetingCapture ='), app.indexOf('const beginAutomaticMeetingCapture =') + 1600)
   assert.match(automaticCapture, /startCalendarMeeting\(item, \{ automatic: !explicit \}\)/)
   assert.doesNotMatch(automaticCapture, /openMeetingLink: true/)
+})
+
+
+test('global recorder never starts the selected event, waits for ack, and opens active capture', async () => {
+  const vm = require('node:vm')
+  const home = source('components/templates/Home/Home.tsx')
+  const start = home.indexOf('quickNoteActionRef.current = () => {')
+  const end = home.indexOf('\n  useEffect(() => {', start)
+  assert.ok(start >= 0 && end > start)
+  const body = home.slice(start, end).trim()
+  const calls = []
+  let resolveStart
+  const pending = new Promise(resolve => { resolveStart = resolve })
+  const context = {
+    quickNoteActionRef: {},
+    recordingActionPending: false,
+    recordingActionFailed: false,
+    isAnyRecording: false,
+    TabChoices: { Meeting: 'Meeting' },
+    setCurrentTab: () => {},
+    setMeetingSubView: () => {},
+    handleErrorContact: message => { throw new Error(message) },
+    recordingHandlers: { activeRecordingThreadId: 77, setIsRecording: (...args) => calls.push(['active', ...args]) },
+    feed: {
+      currentFeedItem: () => { throw new Error('must not read the selected event') },
+      startCalendarMeeting: () => { throw new Error('must not start the selected event') },
+      createNewMeeting: retry => { calls.push(['new', retry]); return pending },
+      handleClickRecording: async id => { calls.push(['open', id]) },
+    },
+  }
+  let ts
+  try { ts = require('typescript') } catch { ts = require('../src-tauri/resources/clawdbot/node_modules/typescript') }
+  const compiled = ts.transpileModule(body, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+  }).outputText
+  vm.runInNewContext(compiled, context)
+  context.quickNoteActionRef.current()
+  assert.deepEqual(calls, [['new', false]])
+  context.recordingActionPending = true
+  context.quickNoteActionRef.current()
+  assert.deepEqual(calls, [['new', false]])
+  resolveStart({ threadId: 41 })
+  await pending
+  assert.deepEqual(calls, [['new', false], ['active', 41, true]])
+  context.recordingActionPending = false
+  context.isAnyRecording = true
+  context.quickNoteActionRef.current()
+  assert.deepEqual(calls.at(-1), ['open', 77])
+  context.isAnyRecording = false
+  context.recordingActionFailed = true
+  context.feed.createNewMeeting = async retry => { calls.push(['new', retry]) }
+  context.quickNoteActionRef.current()
+  assert.deepEqual(calls.at(-1), ['new', true])
+})
+
+test('a failed ad-hoc capture retries its own note and waits for native confirmation', () => {
+  const feed = source('hooks/feed/useFeed.tsx')
+  const home = source('components/templates/Home/Home.tsx')
+  const nav = source('components/organisms/NotetakerSidebar/index.tsx')
+  const welcome = source('components/organisms/MeetingsTabView/index.tsx')
+  assert.match(feed, /retryFailed && failedAdHocRef\.current\?\.owner === owner/)
+  assert.match(feed, /if \(retry\)[\s\S]*?startAdHocCapture\(owner, retry\.item, retry\.threadId\)[\s\S]*?insertFeedItemAPI/)
+  assert.match(feed, /await startRecord\(threadId, item\.id, 0, saveTranscript\)[\s\S]*?adHocOwnerRef\.current !== owner[\s\S]*?setIsRecording\(item, true\)/)
+  assert.match(home, /'Starting…'[\s\S]*?'Open recording'[\s\S]*?'Retry recording' : 'New recording'/)
+  assert.match(nav, /aria-busy=\{recordingActionPending\}/)
+  assert.match(welcome, /onClick=\{onRecordingAction \?\?/)
+  assert.doesNotMatch(welcome, />\s*\+ Quick note/)
+})
+
+test('meeting actions wrap by available space rather than forcing a second row', () => {
+  const styles = source('main.css')
+  const notes = source('components/organisms/MeetingNotesMode/index.tsx')
+  assert.match(styles, /\.notetaker-note__heading-layout\s*\{[^}]*display: flex;[^}]*flex-wrap: wrap;/)
+  assert.match(styles, /\.notetaker-note__heading-layout > :first-child\s*\{\s*flex: 1 1 230px;/)
+  assert.match(styles, /\.notetaker-note__record-controls\s*\{[^}]*max-width: 100%;[^}]*flex-wrap: wrap;/)
+  assert.equal(notes.match(/className="notetaker-note__record-controls"/g)?.length, 2, 'loading and editor use the responsive row')
+})
+
+test('the recording status replaces the sidebar record action in both layouts, not the app header', () => {
+  const home = source('components/templates/Home/Home.tsx')
+  const sidebar = source('components/organisms/NotetakerSidebar/index.tsx')
+  const controls = source('components/molecules/HeaderRecording/index.tsx')
+  assert.doesNotMatch(home, /<HeaderRecording/)
+  assert.match(home, /activeRecordingThreadId=\{recordingHandlers.activeRecordingThreadId\}/)
+  assert.match(sidebar, /<HeaderRecording[^\n]+compact[^\n]+onOpenMeeting=\{onQuickNote\}/)
+  assert.match(sidebar, /notetaker-sidebar__bottom"[\s\S]*?<HeaderRecording[^\n]+onOpenMeeting=\{onQuickNote\}/)
+  assert.match(sidebar, /activeRecordingThreadId == null && <button/)
+  assert.match(controls, /onClick=\{onOpenMeeting\}/)
+  assert.match(controls, /disabled=\{stopPending\}/)
+  assert.match(controls, /invoke\('emit_stop_events'\)/)
+})
+
+test('external indicator is vertical in both the web view and native window', () => {
+  const pill = source('components/molecules/RecordingIndicator/index.tsx')
+  const native = source('../src-tauri/src/main.rs')
+  assert.match(pill, /flexDirection: 'column'/)
+  assert.match(native, /"recording-indicator",[\s\S]*?\.inner_size\(64\.0, 112\.0\)/)
 })

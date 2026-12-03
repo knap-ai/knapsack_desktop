@@ -4,9 +4,14 @@
  * whose tool loop has authoritative access to the local transcript DB and
  * ~/.knapsack/notes files.
  */
-export function shouldUseDirectMeetingContext(userText: string): boolean {
+export function shouldUseDirectMeetingContext(userText: string, chatId = ''): boolean {
   const text = userText.trim().toLowerCase()
   if (!text) return false
+  // The inline panel already knows which meeting the user means. Short
+  // recap questions should use its local evidence, not wait for Scout's
+  // gateway or accidentally fall back to a different meeting.
+  if (/^meeting:\d+$/.test(chatId) &&
+      /^(?:what(?:\s+did\s+i\s+miss|(?:'|’)s\s+happened\s+so\s+far)|(?:can\s+you\s+)?catch\s+me\s+up(?:\s+on\s+(?:this|the)\s+meeting)?|(?:recap|summari[sz]e)\s+(?:this|the)\s+meeting(?:\s+so\s+far)?)[?!.]*$/.test(text)) return true
   if (/\b(our|the)\s+(chat|call|conversation|discussion)\s+with\b/.test(text)) return true
   if (/\bwhat\s+happened\s+(?:in|on|during)\s+(?:our|the|my)\s+(?:latest|last|previous)\s+(?:call|meeting|conversation|discussion)\b/.test(text)) return true
   if (/\bwhat\s+(?:did|was)\s+we\s+(?:discuss|decide|agree|cover)\b/.test(text)) return true

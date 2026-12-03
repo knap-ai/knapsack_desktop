@@ -1,3 +1,4 @@
+import { rememberSavedMeetingTemplate } from 'src/utils/meetingTemplateProvenance'
 import { runNotesGenerationOnce } from 'src/utils/notesGenerationAdmission'
 import { bindNotesSave as bindProfileNotesSave, BoundNotesSave } from 'src/utils/notesSave'
 import { getProfileRevision, PROFILE_CHANGED_EVENT } from 'src/utils/profileScope'
@@ -50,9 +51,11 @@ interface IMeetingSynthesis {
     userNotes: string,
     meeting: Meeting | undefined,
     mode?: 'save' | 'preview',
+    sourceCurrent?: () => boolean,
   ) => Promise<void>
   retryPreview: { threadId: number; markdown: string } | null
   dismissRetryPreview: () => void
+  isRenderingSavedGeneration: () => boolean
   saveNotes: (threadId: number, notes: string) => Promise<void>
   bindNotesSave: () => BoundNotesSave
   setContent: (content: string) => void
@@ -178,7 +181,7 @@ Keep company names grounded in explicit evidence. Do not infer participant roles
   }
 
   const synthesizeContent = useCallback(
-    (threadId: number, userNotes: string, meeting: Meeting | undefined, mode: 'save' | 'preview' = 'save') => {
+    (threadId: number, userNotes: string, meeting: Meeting | undefined, mode: 'save' | 'preview' = 'save', sourceCurrent?: () => boolean) => {
       if(mode==='preview')userNotes=''
       return runNotesGenerationOnce(threadId,JSON.stringify([displayIdentity,frameProfileRevision]),async()=>{
       const saveBinding=bindNotesSave()
@@ -190,7 +193,7 @@ Keep company names grounded in explicit evidence. Do not infer participant roles
         throw admissionError
       }
       activeGeneration.current?.cancel(new Error('Note generation replaced by a newer attempt.'))
-      const generation = new NotesGeneration(threadId)
+      const generation = new NotesGeneration(threadId, sourceCurrent)
       activeGeneration.current = generation
       generationSaves.current.set(generation,saveBinding)
       generationIdentity.current=displayIdentity
@@ -286,6 +289,14 @@ Keep company names grounded in explicit evidence. Do not infer participant roles
                   setStreamingMarkdown(normalizedResponse);setSynthesisPhase('saving')
                   await saveNotes(threadId, normalizedResponse, generation)
                   generation.check()
+                  if (startingProfile?.uuid && startingProfile.email) {
+                    await rememberSavedMeetingTemplate(localStorage, {
+                      uuid: startingProfile.uuid,
+                      email: startingProfile.email,
+                      threadId,
+                    }, templatePrompt.key, normalizedResponse, () => current() && saveBinding.isCurrent())
+                    generation.check()
+                  }
                   // Rendering cannot prevent durable notes from being saved.
                   // A queued job may finish after its editor has been destroyed.
                   try {
@@ -359,7 +370,7 @@ Keep company names grounded in explicit evidence. Do not infer participant roles
         window.removeEventListener('storage', storageChanged)
         generation.finish()
       }
-      },JSON.stringify([templatePrompt.key,templatePrompt.prompt,userNotes,mode]))
+      },JSON.stringify([templatePrompt.key,templatePrompt.prompt,userNotes,mode,!!sourceCurrent]))
     },
     [markdown, speakerIdentityRules, accountEmail, displayIdentity, frameProfileRevision,templatePrompt.key,templatePrompt.prompt],
   )
@@ -377,6 +388,7 @@ Keep company names grounded in explicit evidence. Do not infer participant roles
     dismissRetryPreview:()=>setRetryPreview(null),
     saveNotes,
     bindNotesSave,
+    isRenderingSavedGeneration: () => renderingGeneration.current,
     setContent,
     setMarkdown,
   }

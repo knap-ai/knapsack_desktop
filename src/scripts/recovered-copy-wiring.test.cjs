@@ -19,10 +19,10 @@ test('separate append-only store has no canonical writer, provider, cleanup or m
  assert.match(s,/core::snapshot_at/);assert.match(s,/FROM transcripts WHERE thread_id/);assert.match(s,/owner\(home, c/);
 });
 test('UI queues only explicit recovery with all manual inputs and matched receipt/readback',()=>{
- const s=read('src/components/organisms/MeetingNotesMode/RecoveredCopy.tsx');assert.match(s,/Save recovered copy/);assert.match(s,/Desktop only/);assert.match(s,/Original saved notes \(may include manual notes\)/);assert.match(s,/Current editor manual draft/);assert.match(s,/Agenda questions remain open questions/);
+ const s=read('src/components/organisms/MeetingNotesMode/RecoveredCopy.tsx');assert.match(s,/Save recovered copy/);assert.match(s,/Recovery options/);assert.match(s,/Original saved notes \(may include manual notes\)/);assert.match(s,/Current editor manual draft/);assert.match(s,/Agenda questions remain open questions/);
  assert.match(s,/receipt.requestId\s*!==\s*p.request.requestId/);assert.match(s,/receipt.bodyHash\s*!==\s*bodyHash/);assert.match(s,/preview.editorEpoch\s*!==\s*editor.current.epoch/);assert.match(s,/PROFILE_CHANGED_EVENT/);assert.match(s,/desktop_recovered_list/);
  assert.doesNotMatch(s,/fetch\(|saveNotes\(|deleteTranscript|capturePostMeetingSource|sendSlack|onSynthesisFinish|setNotesMarkdown/);
- const parent=read('src/components/organisms/MeetingNotesMode/index.tsx');assert.match(parent,/!isMeetingRecording && \(wasRecorded \|\| transcriptAvailable\) && <RecoveredCopy/);
+ const parent=read('src/components/organisms/MeetingNotesMode/index.tsx');assert.match(parent,/!isMeetingRecording && \(wasRecorded \|\| transcriptAvailable\)[\s\S]*?<RecoveredCopy/);
 });
 
 test('both platform CI workflows execute storage regressions with unchanged security policy',()=>{

@@ -1655,7 +1655,7 @@ fn create_db_env_variable() {
 
 fn build_default_tray_menu(app_version: &str) -> SystemTrayMenu {
   let open_knapsack = CustomMenuItem::new("open_knapsack", "Open Knapsack");
-  let quick_note = CustomMenuItem::new("quick_note", "Quick Note");
+  let quick_note = CustomMenuItem::new("quick_note", "New Recording");
   let settings = CustomMenuItem::new("settings", "Settings");
   let version = CustomMenuItem::new("version", format!("Knapsack v{}", app_version)).disabled();
   let check_updates = CustomMenuItem::new("check_updates", "Check for updates");
@@ -1753,7 +1753,7 @@ fn update_tray_menu(app: AppHandle, groups: Vec<TrayMeetingGroup>) {
   }
 
   let open_knapsack = CustomMenuItem::new("open_knapsack", "Open Knapsack");
-  let quick_note = CustomMenuItem::new("quick_note", "Quick Note");
+  let quick_note = CustomMenuItem::new("quick_note", "New Recording");
   let settings = CustomMenuItem::new("settings", "Settings");
   let version = CustomMenuItem::new(
     "version",
@@ -2132,7 +2132,7 @@ async fn run_app() {
         WindowUrl::App("recording-indicator.html".into()),
       )
       .title("Recording")
-      .inner_size(164.0, 40.0)
+      .inner_size(64.0, 112.0)
       .resizable(false)
       .decorations(false)
       .always_on_top(true)
@@ -2146,16 +2146,17 @@ async fn run_app() {
 
       let rec_indicator_window = rec_indicator_builder.build()?;
 
-      // Position recording indicator at bottom-right of screen
+      // Position the vertical pill at the right edge, centered on the monitor.
       if let Ok(Some(monitor)) = rec_indicator_window.current_monitor() {
         let screen_size = monitor.size();
         let scale_factor = monitor.scale_factor();
         let screen_width_logical = screen_size.width as f64 / scale_factor;
         let screen_height_logical = screen_size.height as f64 / scale_factor;
-        let indicator_width = 180.0_f64;
-        let indicator_height = 48.0_f64;
-        let indicator_x = (screen_width_logical - indicator_width - 24.0) * scale_factor;
-        let indicator_y = ((screen_height_logical - indicator_height) / 2.0) * scale_factor;
+        let indicator_width = 64.0_f64;
+        let indicator_height = 112.0_f64;
+        let monitor_origin = monitor.position();
+        let indicator_x = monitor_origin.x as f64 + (screen_width_logical - indicator_width - 24.0) * scale_factor;
+        let indicator_y = monitor_origin.y as f64 + ((screen_height_logical - indicator_height) / 2.0) * scale_factor;
         rec_indicator_window
           .set_position(tauri::Position::Physical(tauri::PhysicalPosition {
             x: indicator_x as i32,
@@ -2393,12 +2394,30 @@ async fn run_app() {
       });
   }
 
-  let run_result = builder.run(context);
-  clawd::service::cleanup_gateway_on_exit();
-  if let Err(err) = run_result {
-    log::error!("Knapsack failed to start: {err}");
-    eprintln!("Startup failed. This is usually a packaging issue with the desktop bundle.");
-    eprintln!("Please reinstall the app from the latest official release.");
-    process::exit(1);
+  match builder.build(context) {
+    Ok(app) => {
+      // The native macOS Quit command terminates from the event loop. Do not
+      // rely on code after run() for a LaunchAgent that lives outside our process.
+      // The tray Quit handler still cleans up before AppHandle::exit(), which
+      // exits directly and does not give this event callback another chance.
+      app.run(|_, event| {
+        #[cfg(target_os = "macos")]
+        if matches!(event, tauri::RunEvent::Exit) {
+          clawd::service::cleanup_gateway_on_exit();
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = event;
+      });
+      #[cfg(not(target_os = "macos"))]
+      clawd::service::cleanup_gateway_on_exit();
+    }
+    Err(err) => {
+      #[cfg(not(target_os = "macos"))]
+      clawd::service::cleanup_gateway_on_exit();
+      log::error!("Knapsack failed to start: {err}");
+      eprintln!("Startup failed. This is usually a packaging issue with the desktop bundle.");
+      eprintln!("Please reinstall the app from the latest official release.");
+      process::exit(1);
+    }
   }
 }

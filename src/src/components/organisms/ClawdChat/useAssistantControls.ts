@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
 
 /** Non-modal disclosure: normal Tab order, Escape return, and outside dismissal. */
 export function useAssistantControls(
@@ -7,8 +7,17 @@ export function useAssistantControls(
   trigger: RefObject<HTMLButtonElement>,
   close: () => void,
 ) {
+  const returnFocusOnClose = useRef(false)
   const closeRef = useRef(close)
   closeRef.current = close
+  // Restore after React removes the focused panel from display. WebKit can
+  // otherwise release focus during that commit even if focus() just succeeded.
+  useLayoutEffect(() => {
+    if (open || !returnFocusOnClose.current) return
+    returnFocusOnClose.current = false
+    const button = trigger.current
+    if (button?.isConnected) button.focus({ preventScroll: true })
+  }, [open, trigger])
   useEffect(() => {
     if (!open) return
     const inside = (target: EventTarget | null) =>
@@ -24,8 +33,8 @@ export function useAssistantControls(
       if (event.key !== 'Escape') return
       event.preventDefault()
       event.stopPropagation()
+      returnFocusOnClose.current = true
       closeRef.current()
-      trigger.current?.focus()
     }
     document.addEventListener('mousedown', pointer)
     document.addEventListener('focusin', focus)

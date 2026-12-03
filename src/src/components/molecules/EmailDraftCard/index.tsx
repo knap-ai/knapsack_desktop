@@ -45,7 +45,6 @@ const EmailDraftCard = ({
   onActionCallback,
   userEmail,
   userName,
-  profileProvider,
   selected,
   isGeneratingDraft,
   shouldSendReply,
@@ -386,6 +385,7 @@ const EmailDraftCard = ({
           />
         )}
         <SendEmailButton
+          key={JSON.stringify([userEmail, storageAccountEmail, email.provider, emailUid])}
           previousEmail={email}
           userEmail={userEmail}
           accountEmail={senderAccountEmail}
@@ -412,7 +412,6 @@ const EmailDraftCard = ({
               error: error.message,
             })
           }}
-          profileProvider={profileProvider}
           shouldSend={shouldSendReply}
           action={actions.rightAction}
           updateAction={updateAction}

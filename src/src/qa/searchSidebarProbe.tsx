@@ -9,7 +9,17 @@ export async function runSearchSidebarProbe(
   const check = (value: unknown) => {
     if (!value) throw new Error('qa_search_assertion')
   }
-  const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0))
+  // Hidden WKWebViews coalesce zero-delay timers into one-second intervals.
+  // Yield a real task without tying fixture event delivery to that clock.
+  const tick = () => new Promise<void>(resolve => {
+    const channel = new MessageChannel()
+    channel.port1.onmessage = () => {
+      channel.port1.close()
+      channel.port2.close()
+      resolve()
+    }
+    channel.port2.postMessage(null)
+  })
   const until = async (test: () => boolean) => {
     const deadline = Date.now() + 700
     while (!test()) {

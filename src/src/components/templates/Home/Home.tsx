@@ -1,3 +1,4 @@
+import { useScheduledMeetingBriefs } from 'src/hooks/useScheduledMeetingBriefs'
 import { useMailSenders } from 'src/hooks/useMailSenders'
 import { ACCOUNT_CONTINUITY_ENABLED } from 'src/utils/releaseCapabilities'
 import PrivacyModeControl from 'src/components/organisms/PrivacyModeControl'
@@ -38,7 +39,6 @@ import { SignInDialog } from './components/SigninDialog'
 import AutomationLabModal from 'src/components/molecules/AutomationLabModal'
 import EmailComposeDrawer from 'src/components/molecules/EmailComposeDrawer'
 import EmailNotificationDrawer from 'src/components/molecules/EmailNotificationDrawer'
-import HeaderRecording from 'src/components/molecules/HeaderRecording'
 import ActivityPanel from 'src/components/organisms/ActivityPanel'
 import CenterWorkspace, { SubTabChoices } from 'src/components/organisms/CenterWorkspace'
 import ClawdChat from 'src/components/organisms/ClawdChat'
@@ -225,6 +225,11 @@ function Home({
     [connections, userEmail],
   )
   const userName = useMemo(() => auth.profile?.name ?? '', [auth.profile])
+  useScheduledMeetingBriefs({
+    feedContent: feed.feedContent,
+    userEmail, userEmails, userName, addToLLMQueue,
+    paused: isAnyRecording,
+  })
   const mailSenders = useMailSenders(connections, userEmail, !!feed.composedEmailDraft)
   const nativeEmailConnected = useMemo(
     () =>
@@ -369,13 +374,27 @@ function Home({
     }
   }, [])
 
-  // Listen for system tray events
+  // These entry points never use the selected calendar event.
+  const recordingActionPending = feed.adHocRecordingPhase === 'starting'
+  const recordingActionFailed = !isAnyRecording && feed.adHocRecordingPhase === 'failed'
+  const recordingActionLabel = recordingActionPending ? 'Starting…'
+    : isAnyRecording ? 'Open recording'
+    : recordingActionFailed ? 'Retry recording' : 'New recording'
   const quickNoteActionRef = useRef<() => void>(() => {})
   quickNoteActionRef.current = () => {
+    if (recordingActionPending) return
     setCurrentTab(TabChoices.Meeting)
     setMeetingSubView('meetings')
-    if (isAnyRecording) feed.handleClickRecording()
-    else feed.createNewMeeting()
+    if (isAnyRecording) {
+      void feed.handleClickRecording(recordingHandlers.activeRecordingThreadId).catch(() => {
+        handleErrorContact('Could not open the active recording. Try again.')
+      })
+    } else {
+      void feed.createNewMeeting(recordingActionFailed).then((started: { threadId: number } | undefined) => {
+        // Startup is complete only after native acknowledges audio input.
+        if (started) recordingHandlers.setIsRecording(started.threadId, true)
+      }).catch(() => { /* the feed already surfaced the failure */ })
+    }
   }
   useEffect(() => {
     const unlistenQuickNote = listen('create_quick_note', () => quickNoteActionRef.current())
@@ -504,6 +523,18 @@ function Home({
 
     openMicrosoftAuthScreen(scopes, connectionKeys)
   }
+
+  const onReconnectAccountClick = useCallback(async (keys: ConnectionKeys[], provider: 'Google' | 'Microsoft') => {
+    const catalog = provider === 'Google' ? googleConnections : microsoftConnections
+    if (!keys.length || keys.some(key => !Object.prototype.hasOwnProperty.call(catalog, key))) throw new Error('Invalid reconnect request')
+    const scopes = [...new Set(keys.flatMap(key => catalog[key].scopes))]
+    if (provider === 'Google') {
+      await openGoogleAuthScreen(scopes.join(' '), undefined, { rejectOnLaunchFailure: true })
+    } else {
+      const microsoftScopes = [...new Set([...microsoftConnections[ConnectionKeys.MICROSOFT_PROFILE].scopes, ...scopes])]
+      await openMicrosoftAuthScreen(microsoftScopes.join(' '), keys)
+    }
+  }, [])
 
   const handleSigninGoogleButtonClick = () => {
     try {
@@ -637,15 +668,6 @@ function Home({
         />
       )}
       <Header
-        leftComponent={
-          recordingHandlers.activeRecordingThreadId !== null && (
-            <HeaderRecording key={recordingHandlers.activeRecordingThreadId} isPaused={recordingHandlers.isPaused}
-              onOpenMeeting={feed.currentFeedItem()?.threads?.some((thread: { id: number }) => thread.id === recordingHandlers.activeRecordingThreadId) ? undefined : () => {
-                void feed.handleClickRecording(recordingHandlers.activeRecordingThreadId).catch(() => {})
-              }}
-            />
-          )
-        }
         centeredComponent={<PrivacyModeControl />}
         middleRightComponent={
           <div className="flex items-center gap-2">
@@ -723,7 +745,7 @@ function Home({
         isOpen={isSignInDialogOpened}
         handleClose={() => setIsSignInDialogOpened(false)}
         profile={auth.profile}
-        onConnectAccountClick={onConnectAccountClick}
+        onConnectAccountClick={onReconnectAccountClick}
         reconnectKeys={reconnectKeys}
       />
       <AutomationLabModal
@@ -750,16 +772,12 @@ function Home({
               setCurrentTab(TabChoices.Library)
               selectLibraryWorkspace(ws)
             }}
-            onQuickNote={() => {
-              const selected = feed.currentFeedItem()
-              if (!isAnyRecording && selected?.getCalendarEvent()) {
-                setCurrentTab(TabChoices.Meeting)
-                setMeetingSubView('meetings')
-                void feed.startCalendarMeeting(selected, { openMeetingLink: true }).catch((error: unknown) => {
-                  console.error('Could not start selected calendar meeting', error)
-                })
-              } else quickNoteActionRef.current()
-            }}
+            onQuickNote={() => quickNoteActionRef.current()}
+            recordingActionLabel={recordingActionLabel}
+            recordingActionPending={recordingActionPending}
+            recordingActionFailed={recordingActionFailed}
+            activeRecordingThreadId={recordingHandlers.activeRecordingThreadId}
+            recordingPaused={recordingHandlers.isPaused}
             onConnectCalendar={() => onConnectAccountClick([ConnectionKeys.GOOGLE_CALENDAR])}
             onMeetingSelect={() => {
               clearMeetingChat()
@@ -1174,6 +1192,10 @@ Stay within your role: ${mountedChatAgent.personality}. Your chat history is pri
               {currentTab === TabChoices.Meeting && meetingSubView === 'meetings' && (
                 <MeetingsTabView
                   feed={feed}
+                  onRecordingAction={() => quickNoteActionRef.current()}
+                  recordingActionLabel={recordingActionLabel}
+                  recordingActionPending={recordingActionPending}
+                  recordingActionFailed={recordingActionFailed}
                   meetingChatRequest={meetingChatRequest}
                   addToLLMQueue={addToLLMQueue}
                   copyToClipboard={copyToClipboard}

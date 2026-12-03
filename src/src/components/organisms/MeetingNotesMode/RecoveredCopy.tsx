@@ -308,19 +308,19 @@ export default function RecoveredCopy({
     })
   const value = copies.find(v => v.version === selected)
   return (
-    <section aria-label="Desktop recovered notes" className="my-3 rounded border p-3 text-sm">
+    <section aria-label="Desktop recovered notes" className={open ? "my-2 text-sm" : "text-xs"}>
       <button
         type="button"
         disabled={busy || disabled}
+        aria-expanded={open}
         onClick={() => (open ? setOpen(false) : void load())}
       >
-        {missingSavedNotes ? 'Create notes from saved transcript' : 'Recovered notes · Desktop only'}
+        {open ? 'Hide recovery options' : 'Recovery options'}
       </button>
-      {missingSavedNotes && <p>Transcript saved. No original notes are saved. You can review and save a separate Desktop-only copy.</p>}
       {open && (
         <>
           <p>
-            Separate saved copies on this Desktop. Original notes and transcript stay unchanged;
+            {missingSavedNotes ? 'Use a separate copy if Retry notes does not work. ' : ''}Original notes and transcript stay unchanged;
             these copies do not replace shared or iOS notes. Preview uses your current notes model
             and privacy settings.
           </p>

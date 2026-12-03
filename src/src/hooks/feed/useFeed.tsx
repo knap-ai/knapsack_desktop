@@ -186,7 +186,8 @@ export interface IFeed {
   setIsRecording: (item: FeedItem, isRecording: boolean | undefined) => void
   handleClickRecording: (threadId?: number | null) => Promise<void>
   getRecordingFeedItemTitle: () => string | undefined
-  createNewMeeting: () => Promise<
+  adHocRecordingPhase?: 'idle' | 'starting' | 'failed'
+  createNewMeeting: (retryFailed?: boolean) => Promise<
     | {
         feedItemId: number | undefined
         threadId: number
@@ -310,7 +311,12 @@ export function useFeed(
   const emailAutopilotRunRef = useRef<Promise<void> | null>(null)
   const emailAutopilotRerunPendingRef = useRef(false)
   const emailAutopilotCycleMessageKeysRef = useRef(new Set<string>())
-  const quickNoteCreationRef = useRef<ReturnType<IFeed['createNewMeeting']> | null>(null)
+  const quickNoteCreationRef = useRef<{ owner: object; pending: ReturnType<IFeed['createNewMeeting']> } | null>(null)
+  const adHocOwnerRef = useRef({ email: userEmail })
+  if (adHocOwnerRef.current.email !== userEmail) adHocOwnerRef.current = { email: userEmail }
+  const failedAdHocRef = useRef<{ owner: object; item: FeedItem; threadId: number } | null>(null)
+  const [adHocAttempt, setAdHocAttempt] = useState<{ owner: object; phase: NonNullable<IFeed['adHocRecordingPhase']> } | null>(null)
+  const adHocRecordingPhase = adHocAttempt?.owner === adHocOwnerRef.current ? adHocAttempt.phase : 'idle'
   const calendarCreationRef = useRef(new Map<string, Promise<FeedItem>>())
   const calendarItemRef = useRef(new Map<string, FeedItem>())
   const calendarRecordingRef = useRef(new Map<string, ReturnType<IFeed['startCalendarMeeting']>>())
@@ -1662,13 +1668,38 @@ export function useFeed(
     return recordingFeedItem?.getTitle()
   }
 
-  const createNewMeetingOnce = async () => {
+  const startAdHocCapture = async (owner: object, item: FeedItem, threadId: number) => {
+    const saveTranscript = await shouldSaveTranscript()
+    if (adHocOwnerRef.current !== owner) return false
+    await startRecord(threadId, item.id, 0, saveTranscript)
+    // Native success follows microphone readiness; do not optimistically mark it.
+    if (adHocOwnerRef.current !== owner) return false
+    setIsRecording(item, true)
+    return true
+  }
+
+  const createNewMeetingOnce = async (owner: object, retryFailed = false) => {
+    const retry = retryFailed && failedAdHocRef.current?.owner === owner ? failedAdHocRef.current : null
+    failedAdHocRef.current = null
+    if (retry) {
+      if (adHocOwnerRef.current !== owner) return
+      setSelectedFeedItem(retry.item)
+      setSubTab(SubTabChoices.Workspace)
+      try {
+        if (!await startAdHocCapture(owner, retry.item, retry.threadId)) return
+        return { threadId: retry.threadId, feedItemId: retry.item.id }
+      } catch {
+        if (adHocOwnerRef.current === owner) failedAdHocRef.current = retry
+        return
+      }
+    }
     try {
       const startedAt = new Date()
       const recordingTitle = `Recording · ${startedAt.toLocaleString(undefined, {
         month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
       })}`
       const feedItemReturn = await insertFeedItemAPI(startedAt.getTime(), recordingTitle)
+      if (adHocOwnerRef.current !== owner) return
       const newThread = await createThread(
         startedAt.getTime(),
         true,
@@ -1677,6 +1708,7 @@ export function useFeed(
         recordingTitle,
         ThreadType.MEETING_NOTES,
       )
+      if (adHocOwnerRef.current !== owner) return
       if (newThread) {
         const thread = {
           id: newThread.id,
@@ -1712,15 +1744,11 @@ export function useFeed(
         setSelectedFeedItem(feedItem)
         setSubTab(SubTabChoices.Workspace)
 
-        const eventId = feedItem.run?.runParams
-          ? (JSON.parse(feedItem.run.runParams as string).event_id ?? 0)
-          : 0
-        const saveTranscript = await shouldSaveTranscript()
-
         try {
-          await startRecord(thread.id, feedItem.id, eventId, saveTranscript)
-          setIsRecording(feedItem)
+          if (!await startAdHocCapture(owner, feedItem, thread.id)) return
         } catch (recordErr: any) {
+          if (adHocOwnerRef.current !== owner) return
+          failedAdHocRef.current = { owner, item: feedItem, threadId: thread.id }
           // Recording failed (permissions, no audio device, etc.) but the meeting
           // was still created — user can type notes manually.
           logError(new Error('Failed to start recording for ad-hoc meeting'), {
@@ -1728,8 +1756,9 @@ export function useFeed(
             error: recordErr.message || String(recordErr),
           })
           handleErrorContact(
-            'Could not start recording. Check audio permissions in System Settings and try again. You can still type notes manually.',
+            'Could not start recording. Check microphone permissions or your input device, then use Retry recording.',
           )
+          return
         }
 
         return { threadId: thread.id, feedItemId: feedItem.id }
@@ -1747,14 +1776,18 @@ export function useFeed(
 
   // A double click (or a tray and sidebar action arriving together) must not
   // leave an unrecorded duplicate beside the recording that actually started.
-  const createNewMeeting: IFeed['createNewMeeting'] = () => {
-    if (quickNoteCreationRef.current) return quickNoteCreationRef.current
-    const pending = createNewMeetingOnce()
-    quickNoteCreationRef.current = pending
-    const clear = () => {
-      if (quickNoteCreationRef.current === pending) quickNoteCreationRef.current = null
+  const createNewMeeting: IFeed['createNewMeeting'] = (retryFailed = false) => {
+    const owner = adHocOwnerRef.current
+    const current = quickNoteCreationRef.current
+    if (current) return current.owner === owner ? current.pending : Promise.resolve(undefined)
+    setAdHocAttempt({ owner, phase: 'starting' })
+    const pending = createNewMeetingOnce(owner, retryFailed)
+    quickNoteCreationRef.current = { owner, pending }
+    const clear = (started: boolean) => {
+      if (quickNoteCreationRef.current?.pending === pending) quickNoteCreationRef.current = null
+      if (adHocOwnerRef.current === owner) setAdHocAttempt({ owner, phase: started ? 'idle' : 'failed' })
     }
-    pending.then(clear, clear)
+    void pending.then(result => clear(Boolean(result)), () => clear(false))
     return pending
   }
 
@@ -2406,6 +2439,7 @@ export function useFeed(
     setIsRecording,
     handleClickRecording,
     getRecordingFeedItemTitle,
+    adHocRecordingPhase,
     createNewMeeting,
     openCalendarEvent,
     startCalendarMeeting,

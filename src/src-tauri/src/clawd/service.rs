@@ -5713,6 +5713,14 @@ fn sanitize_config_file_version(cfg: &mut serde_json::Value, bundle_version: &st
 }
 
 fn sanitize_config_file_allowlist(config_path: &Path, bundle_version: Option<&str>) {
+  sanitize_config_file(config_path, bundle_version, false);
+}
+
+fn sanitize_config_file(
+  config_path: &Path,
+  bundle_version: Option<&str>,
+  app_owned: bool,
+) {
   let contents = match fs::read_to_string(config_path) {
     Ok(s) => s,
     Err(_) => return, // file absent or unreadable — nothing to fix
@@ -5725,6 +5733,9 @@ fn sanitize_config_file_allowlist(config_path: &Path, bundle_version: Option<&st
     | sanitize_rejected_legacy_config_keys(&mut cfg)
     | ensure_knapsack_plugin_allowlist(&mut cfg)
     | sanitize_invalid_default_agent_model_config(&mut cfg);
+  if app_owned {
+    patched |= cap_saved_local_ollama_context(&mut cfg);
+  }
   if let Some(version) = bundle_version {
     patched = sanitize_config_file_version(&mut cfg, version) || patched;
   }
@@ -7342,12 +7353,11 @@ fn sanitize_known_gateway_configs(
   bundle_version: Option<&str>,
   manage_global_cli_state: bool,
 ) {
+  let app_home = app_clawdbot_home(app_handle);
   let mut candidates = vec![
-    app_clawdbot_home(app_handle).join("openclaw.json"),
-    app_clawdbot_home(app_handle)
-      .join(".openclaw")
-      .join("openclaw.json"),
-    app_clawdbot_home(app_handle).join("clawdbot.json"),
+    app_home.join("openclaw.json"),
+    app_home.join(".openclaw").join("openclaw.json"),
+    app_home.join("clawdbot.json"),
   ];
 
   if manage_global_cli_state {
@@ -7359,7 +7369,7 @@ fn sanitize_known_gateway_configs(
 
   for path in candidates {
     if path.exists() {
-      sanitize_config_file_allowlist(&path, bundle_version);
+      sanitize_config_file(&path, bundle_version, path.starts_with(&app_home));
     }
   }
 }
@@ -11195,6 +11205,65 @@ fn ollama_requires_thinking(details: &serde_json::Value) -> bool {
     .is_some_and(|finetune| finetune.eq_ignore_ascii_case("thinking"))
 }
 
+// A model's advertised context is an architecture limit, not a safe
+// allocation on a workstation. Keep prompt budgeting and native Ollama in sync.
+const LOCAL_OLLAMA_MAX_CONTEXT_TOKENS: u64 = 32_768;
+
+fn cap_local_ollama_model_context(entry: &mut serde_json::Map<String, serde_json::Value>) -> bool {
+  let configured = [
+    entry.get("contextWindow").and_then(|v| v.as_u64()),
+    entry.get("contextTokens").and_then(|v| v.as_u64()),
+    entry.get("params").and_then(|v| v.get("num_ctx")).and_then(|v| v.as_u64()),
+  ];
+  let budget = configured.into_iter().flatten().filter(|n| *n > 0)
+    .min().unwrap_or(LOCAL_OLLAMA_MAX_CONTEXT_TOKENS)
+    .min(LOCAL_OLLAMA_MAX_CONTEXT_TOKENS);
+  let mut patched = false;
+  for key in ["contextWindow", "contextTokens"] {
+    if entry.get(key).and_then(|v| v.as_u64()) != Some(budget) {
+      entry.insert(key.to_string(), serde_json::json!(budget));
+      patched = true;
+    }
+  }
+  let output = entry.get("maxTokens").and_then(|v| v.as_u64())
+    .filter(|n| *n > 0).unwrap_or(8192).min(budget);
+  if entry.get("maxTokens").and_then(|v| v.as_u64()) != Some(output) {
+    entry.insert("maxTokens".to_string(), serde_json::json!(output));
+    patched = true;
+  }
+  let params = entry.entry("params").or_insert_with(|| serde_json::json!({}));
+  if !params.is_object() {
+    *params = serde_json::json!({});
+    patched = true;
+  }
+  if let Some(params) = params.as_object_mut() {
+    if params.get("num_ctx").and_then(|v| v.as_u64()) != Some(budget) {
+      params.insert("num_ctx".to_string(), serde_json::json!(budget));
+      patched = true;
+    }
+  }
+  patched
+}
+
+fn cap_saved_local_ollama_context(cfg: &mut serde_json::Value) -> bool {
+  let Some(provider) = cfg.pointer_mut("/models/providers/ollama") else {
+    return false;
+  };
+  // The configurator uses this sentinel for local endpoints, including custom
+  // LAN endpoints. Do not cap Cloud or rewrite standalone OpenClaw configs.
+  if provider.get("apiKey").and_then(|v| v.as_str()) != Some("ollama-local") {
+    return false;
+  }
+  let Some(models) = provider.get_mut("models").and_then(|v| v.as_array_mut()) else {
+    return false;
+  };
+  let mut patched = false;
+  for entry in models.iter_mut().filter_map(|v| v.as_object_mut()) {
+    patched |= cap_local_ollama_model_context(entry);
+  }
+  patched
+}
+
 fn upsert_ollama_provider_config(
   cfg_val: &mut serde_json::Value,
   base_url: &str,
@@ -11262,6 +11331,14 @@ fn upsert_ollama_provider_config(
   entry_obj.insert("name".to_string(), serde_json::json!(model));
 
   if let Some(context_window) = context_window {
+    let context_window = if api_key == "ollama-local" {
+      let previous = entry_obj.get("params").and_then(|v| v.get("num_ctx"))
+        .and_then(|v| v.as_u64()).filter(|n| *n > 0);
+      context_window.min(LOCAL_OLLAMA_MAX_CONTEXT_TOKENS)
+        .min(previous.unwrap_or(LOCAL_OLLAMA_MAX_CONTEXT_TOKENS))
+    } else {
+      context_window
+    };
     entry_obj.insert(
       "contextWindow".to_string(),
       serde_json::json!(context_window),
@@ -11276,6 +11353,9 @@ fn upsert_ollama_provider_config(
     if let Some(params) = params.as_object_mut() {
       params.insert("num_ctx".to_string(), serde_json::json!(context_window));
     }
+  }
+  if api_key == "ollama-local" {
+    cap_local_ollama_model_context(entry_obj);
   }
   // Aliases can point to thinking-only weights. Keep their reasoning in the
   // separate thinking channel instead of forcing it into visible answer text.
@@ -11292,7 +11372,52 @@ fn upsert_ollama_provider_config(
 
 #[cfg(test)]
 mod local_ollama_response_tests {
-  use super::{upsert_ollama_provider_config, ollama_requires_thinking};
+  use super::{cap_saved_local_ollama_context, ollama_requires_thinking, upsert_ollama_provider_config};
+
+  #[test]
+  fn advertised_local_max_is_not_allocated() {
+    let mut cfg = serde_json::json!({});
+    upsert_ollama_provider_config(&mut cfg, "http://127.0.0.1:11434", "ollama-local", Some("qwen3.5:35b"), Some(262144), false);
+    let model = &cfg["models"]["providers"]["ollama"]["models"][0];
+    assert_eq!(model["contextWindow"], 32768);
+    assert_eq!(model["contextTokens"], 32768);
+    assert_eq!(model["params"]["num_ctx"], 32768);
+    assert_eq!(model["maxTokens"], 8192);
+  }
+
+  #[test]
+  fn startup_clamps_legacy_local_config_without_disturbing_other_settings() {
+    let mut cfg = serde_json::json!({"models":{"providers":{
+      "ollama":{"apiKey":"ollama-local","models":[
+        {"id":"35b","contextWindow":262144,"contextTokens":262144,"maxTokens":8192,"params":{"num_ctx":262144,"temperature":0.2}},
+        {"id":"small","contextWindow":8192,"contextTokens":8192,"maxTokens":1024,"params":{"num_ctx":8192}}
+      ]},
+      "other":{"models":[{"contextWindow":262144}]}
+    }}});
+    let small = cfg["models"]["providers"]["ollama"]["models"][1].clone();
+    assert!(cap_saved_local_ollama_context(&mut cfg));
+    let big = &cfg["models"]["providers"]["ollama"]["models"][0];
+    assert_eq!(big["contextWindow"], 32768);
+    assert_eq!(big["contextTokens"], 32768);
+    assert_eq!(big["params"]["num_ctx"], 32768);
+    assert_eq!(big["params"]["temperature"], 0.2);
+    assert_eq!(cfg["models"]["providers"]["ollama"]["models"][1], small);
+    assert_eq!(cfg["models"]["providers"]["other"]["models"][0]["contextWindow"], 262144);
+    assert!(!cap_saved_local_ollama_context(&mut cfg));
+  }
+
+  #[test]
+  fn unspecified_local_context_is_bounded_and_cloud_is_unchanged() {
+    let mut cfg = serde_json::json!({});
+    upsert_ollama_provider_config(&mut cfg, "http://127.0.0.1:11434", "ollama-local", Some("local"), None, false);
+    assert_eq!(cfg["models"]["providers"]["ollama"]["models"][0]["params"]["num_ctx"], 32768);
+    let mut cloud = serde_json::json!({});
+    upsert_ollama_provider_config(&mut cloud, "https://ollama.com", "synthetic-cloud-key", Some("cloud"), Some(262144), false);
+    let original = cloud.clone();
+    assert!(!cap_saved_local_ollama_context(&mut cloud));
+    assert_eq!(cloud, original);
+    assert_eq!(cloud["models"]["providers"]["ollama"]["models"][0]["params"]["num_ctx"], 262144);
+  }
 
   #[test]
   fn thinking_only_identity_uses_metadata_not_alias() {
@@ -11310,7 +11435,7 @@ mod local_ollama_response_tests {
     let mut cfg = serde_json::json!({});
     upsert_ollama_provider_config(&mut cfg, "http://127.0.0.1:11434", "ollama-local", Some("qwen3:4b"), None, false);
     let model = &mut cfg["models"]["providers"]["ollama"]["models"][0];
-    assert!(model.get("params").is_none());
+    assert_eq!(model["params"]["num_ctx"], 32768);
     model["params"] = serde_json::json!({"think": false, "temperature": 0.2});
     upsert_ollama_provider_config(&mut cfg, "http://127.0.0.1:11434", "ollama-local", Some("qwen3:4b"), Some(16384), true);
     let params = &cfg["models"]["providers"]["ollama"]["models"][0]["params"];
@@ -16016,33 +16141,31 @@ pub fn cleanup_gateway_on_exit() {
   kill_process_on_port(18789);
 }
 
-#[cfg(not(target_os = "windows"))]
+/// Unregister only the service that Knapsack installed. Stopping a listener
+/// directly keeps its KeepAlive job registered and may race with a respawn;
+/// matching only by port also risks killing an independently managed gateway.
+#[cfg(target_os = "macos")]
 pub fn cleanup_gateway_on_exit() {
-  if cfg!(debug_assertions) {
-    eprintln!("[clawd/service] Dev build exit: leaving gateway LaunchAgent running");
+  if cfg!(debug_assertions) || qa_local_only_mode() || qa_direct_gateway_mode() {
     return;
   }
+  let service = format!("gui/{}/{}", unsafe { libc::getuid() }, LAUNCH_AGENT_LABEL);
+  let stopped = launchctl_status_with_timeout(
+    &["bootout", &service],
+    std::time::Duration::from_secs(3),
+    "unload owned gateway on exit",
+  );
+  if stopped.is_some_and(|status| status.success()) {
+    eprintln!("[clawd/service] Unregistered the Knapsack gateway on exit");
+  }
+  // Keep the saved preference and plist intact so the next intentional startup
+  // can bootstrap the job again. No process-by-port cleanup is safe here.
+}
 
-  // Enhanced cleanup for macOS and Linux - kill any process on gateway port
-  eprintln!("[clawd/service] Cleaning up gateway on exit");
-  kill_process_on_port(18789);
-
-  #[cfg(target_os = "macos")]
-  {
-    // On macOS, also attempt to unload the launch agent
-    let uid = unsafe { libc::getuid() };
-    let domain = format!("gui/{}", uid);
-    let home_dir = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let plist_path = std::path::PathBuf::from(&home_dir)
-      .join("Library/LaunchAgents")
-      .join(format!("{}.plist", LAUNCH_AGENT_LABEL));
-
-    if plist_path.exists() {
-      eprintln!("[clawd/service] Unloading launch agent on exit");
-      let _ = std::process::Command::new("launchctl")
-        .args(["bootout", &domain, plist_path.to_string_lossy().as_ref()])
-        .status();
-    }
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub fn cleanup_gateway_on_exit() {
+  if !cfg!(debug_assertions) {
+    kill_process_on_port(18789);
   }
 }
 

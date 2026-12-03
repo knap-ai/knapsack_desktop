@@ -1,5 +1,20 @@
 //! Local audio preferences and a bounded signal test. Tests never save or upload audio.
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use super::input_stream::StoppableInput;
+
+impl StoppableInput for cpal::Stream {
+  type Error = cpal::PauseStreamError;
+
+  fn stop(&self) -> Result<(), Self::Error> {
+    // CPAL 0.15.3's macOS disconnect listener keeps a strong stream clone
+    // for non-default inputs. Dropping the app's clone need not stop its unit.
+    #[cfg(target_os = "macos")]
+    { self.pause() }
+    // On other platforms keep the existing stream-drop teardown behavior.
+    #[cfg(not(target_os = "macos"))]
+    { Ok(()) }
+  }
+}
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
 use std::sync::{Arc, Mutex};
@@ -77,9 +92,10 @@ where T: cpal::SizedSample, f32: cpal::FromSample<T> {
     s.samples += data.len();
     for &sample in data { s.peak = s.peak.max(sample.to_sample::<f32>().abs()); }
   }, move |e| { error_signal.lock().unwrap().error = Some(e.to_string()); }, None).map_err(|e| e.to_string())?;
-  stream.play().map_err(|e| e.to_string())?;
+  let input = super::input_stream::OwnedInput::new(stream);
+  input.stream().play().map_err(|e| e.to_string())?;
   std::thread::sleep(Duration::from_secs(3));
-  drop(stream);
+  input.release().map_err(|e| format!("Could not stop the microphone test: {e}"))?;
   let s = signal.lock().unwrap();
   if let Some(error) = &s.error { return Err(error.clone()); }
   if s.samples == 0 { return Err("No microphone samples received. Check microphone permission and reconnect the device.".into()); }

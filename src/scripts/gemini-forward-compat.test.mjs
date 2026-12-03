@@ -54,9 +54,9 @@ const template = {
   input: ['text', 'image'],
 }
 
-function resolve(modelId) {
+function resolve(modelId, providerId = 'google') {
   return resolveGoogleGeminiForwardCompatModel({
-    providerId: 'google',
+    providerId,
     ctx: {
       modelId,
       modelRegistry: {
@@ -143,4 +143,26 @@ test('Gemini 3.8 Flash preserves a provider thinking default when no override is
       },
     },
   })
+})
+
+test('Gemini 4 resolves for the Developer API only', () => {
+  for (const tier of ['hydrogen', 'neon', 'carbon']) {
+    const id = 'gemini-4-' + tier
+    assert.equal(resolve(id)?.id, id)
+    assert.equal(resolve(id)?.api, 'google-generative-ai')
+    assert.equal(resolve(id)?.contextWindow, 1048576)
+    assert.equal(resolve(id, 'google-gemini-cli'), undefined)
+  }
+  assert.equal(resolve('gemini-4-carbon-preview'), undefined)
+})
+test('Gemini 4 strips legacy budgets, maps effort, and preserves tool history', () => {
+  for (const [id, level, expected] of [['gemini-4-hydrogen', 'minimal', 'LOW'], ['gemini-4-neon', 'xhigh', 'XHIGH'], ['gemini-4-carbon', 'xhigh', 'HIGH'], ['gemini-4-carbon', 'off', undefined]]) {
+    const contents = [{ parts: [{ thoughtSignature: 'fixture', functionCall: { name: 'weather' } }] }]
+    const payload = { config: { thinkingConfig: { thinkingBudget: 0, thinkingLevel: 'MINIMAL', includeThoughts: false } }, contents }
+    sanitizeGoogleThinkingPayload({ payload, modelId: id, thinkingLevel: level })
+    assert.equal(payload.config.thinkingConfig.thinkingLevel, expected)
+    assert.equal(payload.config.thinkingConfig.thinkingBudget, undefined)
+    assert.equal(payload.config.thinkingConfig.includeThoughts, false)
+    assert.equal(payload.contents, contents)
+  }
 })

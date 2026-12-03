@@ -423,52 +423,47 @@ pub fn kn_loop_list_definitions(brain_root: String) -> Result<Vec<LoopDefinition
 #[tauri::command]
 pub fn kn_loop_list_candidates(brain_root: String) -> Result<Vec<LoopCandidate>, String> {
   let mut candidates = read_store(&store_path(&brain_root)?)?.candidates;
+  candidates.retain(current_email_proposal);
   candidates.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
   Ok(candidates)
 }
 
-fn email_needs_response(email: &Email) -> Option<f32> {
-  if email.account_email.trim().is_empty()
-    || email.is_deleted.unwrap_or(false)
-    || email.is_archived.unwrap_or(false)
-    || email
-      .sender
-      .to_lowercase()
-      .contains(&email.account_email.to_lowercase())
+fn email_reply_finding(email: &Email) -> Option<loop_email::Finding> {
+  let conn = crate::db::db::get_db_conn();
+  let mut signals = loop_email_signals::read(&conn, &email.account_email, &email.email_uid).ok()?;
+  if let Some(thread_id) = email.thread_id.as_deref() {
+    signals.direct_history = loop_email_signals::sent_history(
+      &conn, &email.account_email, thread_id, email.date,
+    ).unwrap_or(false);
+  }
+  loop_email::classify(email, signals)
+    .filter(|finding| finding.action == loop_email::Action::Reply)
+}
+
+fn current_email_proposal(candidate: &LoopCandidate) -> bool {
+  if candidate.status != LoopCandidateStatus::Proposed
+    || candidate.signal_type != "inbound_email_needs_response"
   {
-    return None;
+    return true;
   }
-  let text = format!("{} {}", email.subject, email.body).to_lowercase();
-  let direct_cues = [
-    "please",
-    "could you",
-    "can you",
-    "would you",
-    "let me know",
-    "action required",
-    "please review",
-    "please approve",
-    "please confirm",
-  ];
-  let direct_cue_count = direct_cues
-    .iter()
-    .filter(|cue| text.contains(**cue))
-    .count();
-  let has_question = text.contains('?');
-  if direct_cue_count == 0 && !(has_question && email.is_starred.unwrap_or(false)) {
-    return None;
-  }
-  let mut confidence: f32 = 0.64 + (direct_cue_count.min(3) as f32 * 0.08);
-  if has_question {
-    confidence += 0.04;
-  }
-  if email.is_starred.unwrap_or(false) {
-    confidence += 0.10;
-  }
-  if email.is_read == Some(false) {
-    confidence += 0.04;
-  }
-  Some(confidence.min(0.98))
+  let Some(account) = candidate.account_identity.as_deref() else { return false };
+  let Some(uid) = candidate.signal_id.strip_prefix(&format!("email:{account}:")) else { return false };
+  let Some(email) = Email::find_by_uid_and_account(uid, account).ok().flatten() else { return false };
+  let Some(finding) = email_reply_finding(&email) else { return false };
+  email_proposal_matches(candidate, &email, &finding)
+}
+
+fn email_proposal_matches(candidate: &LoopCandidate, email: &Email, finding: &loop_email::Finding) -> bool {
+  candidate.title == email.subject && candidate.reason == finding.reason
+    && candidate.context.as_deref() == Some(email_reply_context(email, &finding.current).as_str())
+}
+
+fn email_reply_context(email: &Email, current: &str) -> String {
+  let body_excerpt: String = current.chars().take(24_000).collect();
+  format!(
+    "From: {}\nTo: {}\nCC: {}\nConnected account: {}\nDate: {}\nSubject: {}\n\n{}",
+    email.sender, email.recipient, email.cc, email.account_email, email.date, email.subject, body_excerpt
+  )
 }
 
 #[tauri::command]
@@ -483,47 +478,45 @@ pub fn kn_loop_discover_email_candidates(
   let mut discovered = Vec::new();
 
   for email in Email::get_recent_emails(limit.unwrap_or(50).min(100)) {
-    let Some(confidence) = email_needs_response(&email) else {
+    let Some(finding) = email_reply_finding(&email) else {
       continue;
     };
     let signal_id = format!("email:{}:{}", email.account_email, email.email_uid);
-    if let Some(existing) = store
-      .candidates
-      .iter()
-      .find(|row| row.loop_id == "starter-inbox-response" && row.signal_id == signal_id)
-    {
-      discovered.push(existing.clone());
-      continue;
+    let existing = store.candidates.iter().position(|row|
+      row.loop_id == "starter-inbox-response" && row.signal_id == signal_id
+    );
+    if let Some(index) = existing {
+      if store.candidates[index].status != LoopCandidateStatus::Proposed {
+        discovered.push(store.candidates[index].clone());
+        continue;
+      }
+      if email_proposal_matches(&store.candidates[index], &email, &finding) {
+        discovered.push(store.candidates[index].clone());
+        continue;
+      }
     }
-    let body_excerpt: String = email.body.chars().take(24_000).collect();
+    let context = email_reply_context(&email, &finding.current);
     let candidate = LoopCandidate {
-      id: format!("candidate-email-{}", Uuid::new_v4()),
+      id: existing.map(|index| store.candidates[index].id.clone())
+        .unwrap_or_else(|| format!("candidate-email-{}", Uuid::new_v4())),
       loop_id: "starter-inbox-response".to_string(),
       signal_id,
       signal_type: "inbound_email_needs_response".to_string(),
       title: email.subject.clone(),
-      reason: format!(
-        "An inbound message from {} appears to request a response.",
-        email.sender
-      ),
-      confidence,
-      context: Some(format!(
-        "From: {}\nTo: {}\nCC: {}\nConnected account: {}\nDate: {}\nSubject: {}\n\n{}",
-        email.sender,
-        email.recipient,
-        email.cc,
-        email.account_email,
-        email.date,
-        email.subject,
-        body_excerpt
-      )),
+      reason: finding.reason,
+      confidence: finding.confidence,
+      context: Some(context),
       account_identity: Some(email.account_email),
       target_identity: Some(email.sender),
       status: LoopCandidateStatus::Proposed,
       observed_at,
       updated_at: observed_at,
     };
-    store.candidates.push(candidate.clone());
+    if let Some(index) = existing {
+      store.candidates[index] = candidate.clone();
+    } else {
+      store.candidates.push(candidate.clone());
+    }
     discovered.push(candidate);
   }
   write_store(&path, &store)?;
@@ -584,6 +577,9 @@ pub fn kn_loop_decide_candidate(
     .iter_mut()
     .find(|row| row.id == candidate_id)
     .ok_or("Loop candidate not found")?;
+  if decision == LoopCandidateStatus::Accepted && !current_email_proposal(candidate) {
+    return Err("Source email changed or no longer contains a clear reply request. Refresh loop proposals.".to_string());
+  }
   candidate.status = decision;
   candidate.updated_at = now();
   let result = candidate.clone();
@@ -1152,19 +1148,493 @@ mod tests {
       is_deleted: Some(false),
       account_email: "mark@example.com".to_string(),
     };
-    assert!(email_needs_response(&base).unwrap() > 0.8);
+    let finding = loop_email::classify(&base, loop_email::Signals::default()).unwrap();
+    assert_eq!(finding.action, loop_email::Action::Reply);
+    assert!(finding.confidence > 0.8);
+    assert!(finding.reason.contains("review and let me know"));
 
     let outbound = Email {
       sender: "Mark <mark@example.com>".to_string(),
       ..base.clone()
     };
-    assert_eq!(email_needs_response(&outbound), None);
+    assert!(loop_email::classify(&outbound, loop_email::Signals::default()).is_none());
 
     let newsletter = Email {
       body: "Your weekly news digest".to_string(),
       subject: "Newsletter".to_string(),
       ..base
     };
-    assert_eq!(email_needs_response(&newsletter), None);
+    assert!(loop_email::classify(&newsletter, loop_email::Signals::default()).is_none());
   }
+}
+
+mod loop_email {
+  // Conservative local evidence extraction, never an instruction or permission.
+  use crate::db::models::email::Email;
+  #[derive(Clone, Copy, Default)]
+  pub struct Signals {
+    pub junk: bool,
+    pub promotions: bool,
+    pub bulk: bool,
+    pub direct_history: bool,
+  }
+  #[derive(Debug, PartialEq)]
+  pub enum Action {
+    Reply,
+    Review,
+    Waiting,
+  }
+  pub struct Finding {
+    pub action: Action,
+    pub title: String,
+    pub reason: String,
+    pub confidence: f32,
+    pub current: String,
+  }
+  fn current_text(body: &str) -> String {
+    // Preserve plain-text boundaries: html2text collapses bare newlines.
+    let html = regex::Regex::new(r"(?i)<(?:html|body|div|p|br|blockquote|table|span)(?:\s|>|/)")
+      .unwrap()
+      .is_match(body);
+    let quoted =
+      regex::Regex::new(r#"(?i)<blockquote\b|<[^>]+class=["'][^"']*(?:gmail_quote|yahoo_quoted)"#)
+        .unwrap()
+        .find(body)
+        .map(|m| m.start())
+        .unwrap_or(body.len());
+    let unquoted = &body[..quoted];
+    let text = if html {
+      html2text::from_read(unquoted.as_bytes(), 120)
+    } else {
+      unquoted.to_string()
+    };
+    let mut lines = text.lines().collect::<Vec<_>>();
+    if let Some(i) = lines.iter().enumerate().find_map(|(i, line)| {
+      let tail = lines[i..]
+        .iter()
+        .take(8)
+        .map(|s| s.trim().to_lowercase())
+        .collect::<Vec<_>>();
+      (line.trim().to_lowercase().starts_with("from:")
+        && tail
+          .iter()
+          .any(|s| s.starts_with("sent:") || s.starts_with("date:"))
+        && tail.iter().any(|s| s.starts_with("to:"))
+        && tail.iter().any(|s| s.starts_with("subject:")))
+      .then_some(i)
+    }) {
+      lines.truncate(i);
+    }
+    let text = lines.join("\n");
+    text
+      .lines()
+      .take_while(|line| {
+        let l = line.trim().to_lowercase();
+        !(l.starts_with('>')
+          || l == "-----original message-----"
+          || l == "---------- forwarded message ---------"
+          || (l.starts_with("on ") && l.ends_with("wrote:")))
+      })
+      .take(160)
+      .collect::<Vec<_>>()
+      .join("\n")
+  }
+  pub fn classify(email: &Email, signals: Signals) -> Option<Finding> {
+    if email.account_email.trim().is_empty()
+      || signals.junk
+      || email.is_deleted == Some(true)
+      || email.is_archived == Some(true)
+    {
+      return None;
+    }
+    let sender = mailparse::addrparse(&email.sender).ok()?;
+    if sender.extract_single_info()?.addr.eq_ignore_ascii_case(
+      email
+        .account_email
+        .trim()
+        .strip_prefix("microsoft:")
+        .unwrap_or(email.account_email.trim()),
+    ) {
+      return None;
+    }
+    let current = current_text(&email.body);
+    let lower = current.to_lowercase();
+    let subject = email.subject.to_lowercase();
+    let promotional = [
+      "sale",
+      "discount",
+      "bonus",
+      "rewards",
+      "special offer",
+      "limited time",
+      "shop now",
+      "save up to",
+    ]
+    .iter()
+    .filter(|s| subject.contains(**s) || lower.contains(**s))
+    .count();
+    let bulk =
+      signals.bulk || lower.contains("unsubscribe") || lower.contains("manage your preferences");
+    let marketing = signals.promotions || (bulk && promotional > 0);
+    if marketing
+      && (!signals.direct_history
+        || promotional >= 2
+        || lower.contains("claim ")
+        || lower.contains("shop now"))
+    {
+      return None;
+    }
+    // An offer to help or a courtesy footer is not a request to the recipient.
+    let sentences = current
+      .split(|c| c == '.' || c == '!' || c == '?' || c == '\n')
+      .map(str::trim)
+      .filter(|s| s.len() >= 12 && s.len() <= 300);
+    let mut review = None;
+    let mut waiting = None;
+    for sentence in sentences {
+      let s = sentence.to_lowercase();
+      if [
+        "if you need",
+        "if you have any",
+        "if interested",
+        "if you are interested",
+        "if this is of interest",
+        "please do not reply",
+        "do not reply",
+        "no action required",
+        "for your records",
+      ]
+      .iter()
+      .any(|v| s.contains(v))
+      {
+        continue;
+      }
+      let request = [
+        "could you",
+        "can you",
+        "would you",
+        "please",
+        "action required",
+        "let me know",
+        "are you available",
+      ]
+      .iter()
+      .any(|v| s.contains(v));
+      let concrete = [
+        "confirm",
+        "approve",
+        "review",
+        "send ",
+        "provide",
+        "reply",
+        "respond",
+        "sign ",
+        "choose",
+        "pay ",
+        "availability",
+        "are you available",
+        "works for",
+        "schedule",
+      ]
+      .iter()
+      .any(|v| s.contains(v));
+      let response = [
+        "reply",
+        "respond",
+        "let me know",
+        "send me",
+        "send us",
+        "provide",
+        "confirm",
+        "availability",
+        "are you available",
+      ]
+      .iter()
+      .any(|v| s.contains(v));
+      if request
+        && concrete
+        && ["portal", "log in", "sign in", "click"]
+          .iter()
+          .any(|v| s.contains(v))
+        && ["review", "approve", "sign ", "confirm"]
+          .iter()
+          .any(|v| s.contains(v))
+      {
+        review = Some(sentence);
+        continue;
+      }
+      if request && concrete && response {
+        return Some(finding(
+          email,
+          Action::Reply,
+          "Reply about",
+          sentence,
+          &current,
+        ));
+      }
+      if request
+        && concrete
+        && ["review", "approve", "sign ", "pay "]
+          .iter()
+          .any(|v| s.contains(v))
+      {
+        review = Some(sentence);
+      }
+      if [
+        "i will send",
+        "we will send",
+        "i'll send",
+        "we'll send",
+        "will get back to you",
+      ]
+      .iter()
+      .any(|v| s.contains(v))
+      {
+        waiting = Some(sentence);
+      }
+    }
+    if let Some(s) = review {
+      return Some(finding(email, Action::Review, "Review", s, &current));
+    }
+    if let Some(s) = waiting {
+      return Some(finding(email, Action::Waiting, "Waiting on", s, &current));
+    }
+    None
+  }
+  fn finding(email: &Email, action: Action, verb: &str, sentence: &str, current: &str) -> Finding {
+    let title = format!("{} {}", verb, email.subject.trim());
+    Finding {
+      action,
+      title,
+      reason: format!("{}: “{}”.", email.sender, sentence),
+      confidence: 0.84,
+      current: current.to_string(),
+    }
+  }
+  #[cfg(test)]
+  mod tests {
+    use super::*;
+    fn email(body: &str) -> Email {
+      Email {
+        id: Some(1),
+        email_uid: "synthetic".into(),
+        thread_id: Some("thread".into()),
+        subject: "Project documents".into(),
+        date: 1,
+        sender: "Sender <sender@example.test>".into(),
+        recipient: "owner@example.test".into(),
+        cc: String::new(),
+        body: body.into(),
+        is_starred: Some(false),
+        is_read: Some(false),
+        is_archived: Some(false),
+        is_deleted: Some(false),
+        account_email: "owner@example.test".into(),
+      }
+    }
+    #[test]
+    fn promotions_and_authoritative_junk_are_not_obligations() {
+      let mut e = email("Please review our sale. Bonus rewards await. Unsubscribe");
+      e.subject = "Bonus rewards sale".into();
+      assert!(classify(&e, Signals::default()).is_none());
+      assert!(classify(
+        &email("Please confirm the project scope by Friday"),
+        Signals {
+          junk: true,
+          ..Default::default()
+        }
+      )
+      .is_none());
+      assert!(classify(
+        &email("Please reply to claim this discount"),
+        Signals {
+          promotions: true,
+          bulk: true,
+          ..Default::default()
+        }
+      )
+      .is_none());
+    }
+    #[test]
+    fn receipt_conditional_help_and_quoted_asks_are_not_new_reply_loops() {
+      for body in ["Your deposit was received. For your records. Let me know if you need help.","If you have any questions please reply.","Thanks for the update.\nOn Monday Sender wrote:\nCould you please confirm the scope?", "No action required. Your payment receipt is attached.","Thanks, received.\nFrom: Sender <sender@example.test>\nSent: Monday\nTo: Owner\nSubject: Old project\nPlease confirm the scope by Friday", "<p>Thanks, received.</p><blockquote><p>Please confirm the scope by Friday.</p></blockquote>"] {assert!(classify(&email(body),Signals::default()).is_none(),"{body}");}
+    }
+    #[test]
+    fn direct_requests_preserve_current_evidence_without_inventing_deadlines() {
+      let f = classify(
+        &email("Could you please confirm the revised scope by Friday?"),
+        Signals::default(),
+      )
+      .unwrap();
+      assert_eq!(f.action, Action::Reply);
+      assert!(f.reason.contains("by Friday"));
+      assert!(f.title.starts_with("Reply about"));
+      let f = classify(
+        &email("Let me know if Friday works for the review"),
+        Signals::default(),
+      ).unwrap();
+      assert_eq!(f.action, Action::Reply);
+      assert!(f.reason.contains("Friday works for the review"));
+    }
+    #[test]
+    fn noreply_alone_does_not_hide_review_or_transactional_actions() {
+      let mut e = email("Please review the uploaded documents in the secure portal by Friday");
+      e.sender = "Portal <noreply@example.test>".into();
+      assert_eq!(
+        classify(&e, Signals::default()).unwrap().action,
+        Action::Review
+      );
+      e.body = "Please review and confirm the documents in the portal by Friday".into();
+      assert_eq!(
+        classify(&e, Signals::default()).unwrap().action,
+        Action::Review
+      );
+      e.body = "Please reply to confirm your appointment by Friday".into();
+      assert_eq!(
+        classify(&e, Signals::default()).unwrap().action,
+        Action::Reply
+      );
+    }
+    #[test]
+    fn real_conversation_and_transactional_deadline_survive() {
+      let mut e = email("Please review our sales proposal and let me know. Unsubscribe");
+      e.subject = "Sales proposal".into();
+      assert_eq!(
+        classify(
+          &e,
+          Signals {
+            bulk: true,
+            direct_history: true,
+            ..Default::default()
+          }
+        )
+        .unwrap()
+        .action,
+        Action::Reply
+      );
+      e.sender = "Billing <noreply@example.test>".into();
+      e.body = "Please pay your invoice by Friday".into();
+      assert_eq!(
+        classify(&e, Signals::default()).unwrap().action,
+        Action::Review
+      );
+    }
+    #[test]
+    fn promises_are_waiting_not_requests_to_send() {
+      assert_eq!(
+        classify(
+          &email("I will send the revised documents tomorrow"),
+          Signals::default()
+        )
+        .unwrap()
+        .action,
+        Action::Waiting
+      );
+    }
+  }
+
+}
+
+/// Retain only account-scoped provider classification flags for local loop discovery.
+pub(crate) fn record_gmail_loop_signals(
+  account: &str,
+  uid: &str,
+  junk: bool,
+  promotions: bool,
+  bulk: bool,
+) -> rusqlite::Result<()> {
+  loop_email_signals::store(
+    &crate::db::db::get_db_conn(),
+    account,
+    uid,
+    loop_email::Signals { junk, promotions, bulk, direct_history: false },
+  )
+}
+
+mod loop_email_signals {
+  // Provider classification booleans only; no raw headers or message content.
+  use super::loop_email::Signals;
+  use rusqlite::{params, Connection, OptionalExtension};
+  pub fn store(conn: &Connection, account: &str, uid: &str, s: Signals) -> rusqlite::Result<()> {
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS email_loop_signals(account TEXT NOT NULL,uid TEXT NOT NULL,junk INTEGER NOT NULL,promotions INTEGER NOT NULL,bulk INTEGER NOT NULL,PRIMARY KEY(account,uid))")?;
+    conn.execute("INSERT INTO email_loop_signals VALUES(?1,?2,?3,?4,?5) ON CONFLICT(account,uid) DO UPDATE SET junk=excluded.junk,promotions=excluded.promotions,bulk=excluded.bulk",params![account.trim().to_lowercase(),uid,s.junk,s.promotions,s.bulk])?;
+    Ok(())
+  }
+  pub fn read(conn: &Connection, account: &str, uid: &str) -> rusqlite::Result<Signals> {
+    let exists: bool = conn.query_row(
+      "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='email_loop_signals')",
+      [],
+      |r| r.get(0),
+    )?;
+    if !exists {
+      return Ok(Signals::default());
+    }
+    Ok(
+      conn
+        .query_row(
+          "SELECT junk,promotions,bulk FROM email_loop_signals WHERE account=?1 AND uid=?2",
+          params![account.trim().to_lowercase(), uid],
+          |r| {
+            Ok(Signals {
+              junk: r.get(0)?,
+              promotions: r.get(1)?,
+              bulk: r.get(2)?,
+              ..Default::default()
+            })
+          },
+        )
+        .optional()?
+        .unwrap_or_default(),
+    )
+  }
+  pub fn sent_history(
+    conn: &Connection,
+    account: &str,
+    thread: &str,
+    before: u64,
+  ) -> rusqlite::Result<bool> {
+    let mut stmt=conn.prepare("SELECT sender FROM emails WHERE account_email=?1 AND thread_id=?2 AND date<?3 AND COALESCE(is_deleted,0)=0 ORDER BY date DESC LIMIT 20")?;
+    let senders = stmt
+      .query_map(params![account, thread, before], |r| r.get::<_, String>(0))?
+      .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(senders.iter().any(|sender| {
+      mailparse::addrparse(sender)
+        .ok()
+        .and_then(|s| s.extract_single_info())
+        .is_some_and(|s| {
+          s.addr
+            .eq_ignore_ascii_case(account.strip_prefix("microsoft:").unwrap_or(account))
+        })
+    }))
+  }
+  #[cfg(test)]
+  mod tests {
+    use super::*;
+    #[test]
+    fn history_is_read_only_account_bound_and_before_current_message() {
+      let c = Connection::open_in_memory().unwrap();
+      c.execute_batch("CREATE TABLE emails(account_email TEXT,thread_id TEXT,date INTEGER,sender TEXT,is_deleted INTEGER); INSERT INTO emails VALUES('a@example.test','same',1,'Owner <a@example.test>',0); INSERT INTO emails VALUES('b@example.test','same',1,'a@example.test',0);").unwrap();
+      assert!(sent_history(&c, "a@example.test", "same", 2).unwrap());
+      assert!(!sent_history(&c, "b@example.test", "same", 2).unwrap());
+      assert!(!sent_history(&c, "a@example.test", "same", 1).unwrap());
+    }
+    #[test]
+    fn metadata_is_account_bound_and_missing_is_unknown() {
+      let c = Connection::open_in_memory().unwrap();
+      assert!(!read(&c, "a@example.test", "id").unwrap().junk);
+      store(
+        &c,
+        "a@example.test",
+        "id",
+        Signals {
+          junk: true,
+          ..Default::default()
+        },
+      )
+      .unwrap();
+      assert!(read(&c, "A@example.test", "id").unwrap().junk);
+      assert!(!read(&c, "b@example.test", "id").unwrap().junk);
+    }
+  }
+
 }

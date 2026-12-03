@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { aggregateContext, AggregatedContext } from '../../../api/context_aggregator'
 import { getDevState, DevProject as RemoteProject } from '../../../api/dev_remote'
+import { PROFILE_CHANGED_EVENT } from 'src/utils/profileScope'
+import { MAX_BENCHMARK_URLS, normalizeBenchmarkUrl } from './benchmarkUrls'
 
 interface Project {
   id: string
@@ -54,6 +56,9 @@ export default function BusinessContextReader({
   const [activeId, setActiveId] = useState<string>(() => projects[0]?.id ?? 'new')
   const [sources, setSources] = useState(SOURCES_DEFAULT)
   const [browserUrlInput, setBrowserUrlInput] = useState('')
+  const [benchmarkInput, setBenchmarkInput] = useState('')
+  const [benchmarkByProject, setBenchmarkByProject] = useState<Record<string, string[]>>({})
+  const [benchmarkError, setBenchmarkError] = useState('')
   const [status, setStatus] = useState<'idle' | 'gathering' | 'ready' | 'error'>('idle')
   const [context, setContext] = useState<AggregatedContext | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -142,6 +147,25 @@ export default function BusinessContextReader({
   }, [])
 
   const activeProject = projects.find(p => p.id === activeId) ?? projects[0]
+  const benchmarkUrls = Object.prototype.hasOwnProperty.call(benchmarkByProject, activeId)
+    ? benchmarkByProject[activeId]
+    : []
+
+  useEffect(() => {
+    setBenchmarkInput('')
+    setBenchmarkError('')
+  }, [activeId])
+
+  useEffect(() => {
+    const clear = () => {
+      setBenchmarkByProject({})
+      setBenchmarkInput('')
+      setBenchmarkError('')
+    }
+    window.addEventListener(PROFILE_CHANGED_EVENT, clear)
+    return () => window.removeEventListener(PROFILE_CHANGED_EVENT, clear)
+  }, [])
+
 
   const updateProject = useCallback((field: keyof Project, value: string) => {
     setProjects(prev =>
@@ -265,6 +289,29 @@ export default function BusinessContextReader({
       setBrowserUrlInput('')
     }
   }, [browserUrlInput, sources.browser_urls])
+
+  const addBenchmarkUrl = () => {
+    const url = normalizeBenchmarkUrl(benchmarkInput)
+    if (!url) {
+      setBenchmarkError('Use a public HTTPS URL without a query, fragment, or sign-in information.')
+      return
+    }
+    if (benchmarkUrls.includes(url)) {
+      setBenchmarkError('That benchmark is already listed.')
+      return
+    }
+    if (benchmarkUrls.length >= MAX_BENCHMARK_URLS) {
+      setBenchmarkError(`Add at most ${MAX_BENCHMARK_URLS} benchmarks per project.`)
+      return
+    }
+    setBenchmarkByProject(prev => {
+      const current = Object.prototype.hasOwnProperty.call(prev, activeId) ? prev[activeId] : []
+      if (current.includes(url) || current.length >= MAX_BENCHMARK_URLS) return prev
+      return { ...prev, [activeId]: [...current, url] }
+    })
+    setBenchmarkInput('')
+    setBenchmarkError('')
+  }
 
   const contextItemCount =
     (context?.meetings.length || 0) +
@@ -514,6 +561,55 @@ export default function BusinessContextReader({
           ))}
         </div>
       )}
+
+      <div>
+        <label htmlFor="dev-benchmark-url">Benchmark app URLs</label>
+        <div style={{ display: 'flex', gap: 4 }}>
+          <input
+            id="dev-benchmark-url"
+            type="url"
+            value={benchmarkInput}
+            placeholder="https://app.company.com"
+            onChange={e => {
+              setBenchmarkInput(e.target.value)
+              setBenchmarkError('')
+            }}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && benchmarkInput.trim()) {
+                e.preventDefault()
+                addBenchmarkUrl()
+              }
+            }}
+            style={{ flex: 1 }}
+          />
+          <button type="button" disabled={!benchmarkInput.trim()} onClick={addBenchmarkUrl}>
+            Add benchmark
+          </button>
+        </div>
+        <small>References for this project in this session. Knapsack does not open these sites or sign in automatically.</small>
+        {benchmarkError && <p role="alert">{benchmarkError}</p>}
+        {benchmarkUrls.length > 0 && (
+          <ul>
+            {benchmarkUrls.map((url, i) => (
+              <li key={url} style={{ overflowWrap: 'anywhere' }}>
+                {url}{' '}
+                <button
+                  type="button"
+                  aria-label={`Remove benchmark ${i + 1}`}
+                  onClick={() => setBenchmarkByProject(prev => ({
+                    ...prev,
+                    [activeId]: Object.prototype.hasOwnProperty.call(prev, activeId)
+                      ? prev[activeId].filter(candidate => candidate !== url)
+                      : [],
+                  }))}
+                >
+                  Remove
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
 
       {/* Actions */}
       <div style={{ display: 'flex', gap: 8 }}>

@@ -22,6 +22,7 @@ import {
 
 import { open } from '@tauri-apps/api/shell'
 import { googleSignInHandoff } from 'src/utils/browserSignIn'
+import { embeddedPageTabs, pickEmbeddedPage } from './embeddedPageTabs'
 
 const BACKEND = 'http://127.0.0.1:8897'
 const DEFAULT_BROWSER_URL = 'https://www.google.com'
@@ -131,7 +132,8 @@ function EmbeddedBrowserSidebar({ requestedUrl, browserProfile = 'openclaw', onC
   const imageRef = useRef<HTMLImageElement>(null)
   const screenshotUrlRef = useRef('')
   const currentTargetIdRef = useRef('')
-  const knownTargetIdsRef = useRef(new Set<string>())
+  const closingTabIds = useRef(new Set<string>())
+  const closedTabIds = useRef(new Set<string>())
   const tabsRef = useRef<BrowserTab[]>([])
   const screenshotPendingRef = useRef(false)
   const screenshotQueuedRef = useRef(false)
@@ -264,40 +266,27 @@ function EmbeddedBrowserSidebar({ requestedUrl, browserProfile = 'openclaw', onC
       if (!response.ok) throw new Error('The shared browser is still starting')
       const envelope = (await response.json()) as TabsEnvelope
       if (chromeImportBusyRef.current) return []
-      const pageTabs = tabsFromEnvelope(envelope).filter(
-        tab => tab.targetId && (!tab.type || tab.type === 'page'),
-      )
+      const pageTabs = embeddedPageTabs(tabsFromEnvelope(envelope), closedTabIds.current)
       tabsRef.current = pageTabs
       setTabs(pageTabs)
-      if (!pageTabs.length) {
-        knownTargetIdsRef.current = new Set()
+      let saved: { targetId?: string; url?: string } = {}
+      try {
+        saved = JSON.parse(localStorage.getItem(activeTabStorageKey) || '{}') || {}
+      } catch {
+        // Ignore malformed legacy storage.
+      }
+      // Newly observed popups are listed, but never take the active viewport
+      // away from the page the user is following.
+      const selected = pickEmbeddedPage(pageTabs, currentTargetIdRef.current, saved)
+      if (selected) selectTarget(selected.targetId, selected)
+      else {
         currentTargetIdRef.current = ''
         setActiveTargetId('')
-        return []
+        if (screenshotUrlRef.current) URL.revokeObjectURL(screenshotUrlRef.current)
+        screenshotUrlRef.current = ''
+        setScreenshotUrl('')
+        setIsLoading(false)
       }
-
-      const previousIds = knownTargetIdsRef.current
-      const newlyOpened = pageTabs.filter(tab => !previousIds.has(tab.targetId))
-      knownTargetIdsRef.current = new Set(pageTabs.map(tab => tab.targetId))
-
-      let selected = newlyOpened.length
-        ? newlyOpened[newlyOpened.length - 1]
-        : pageTabs.find(tab => tab.targetId === currentTargetIdRef.current)
-      if (!selected) {
-        try {
-          const saved = JSON.parse(localStorage.getItem(activeTabStorageKey) || '{}') as {
-            targetId?: string
-            url?: string
-          }
-          selected = pageTabs.find(tab => tab.targetId === saved.targetId)
-            || pageTabs.find(tab => saved.url && tab.url === saved.url)
-        } catch {
-          // Ignore malformed legacy storage.
-        }
-      }
-      if (!selected) selected = pageTabs[0]
-
-      selectTarget(selected.targetId, selected)
       return pageTabs
     } finally {
       tabsPendingRef.current = false
@@ -469,10 +458,8 @@ function EmbeddedBrowserSidebar({ requestedUrl, browserProfile = 'openclaw', onC
   }
 
   const closeTab = async (tab: BrowserTab) => {
-    if (chromeImportBusyRef.current) return
-    const closingIndex = tabs.findIndex(candidate => candidate.targetId === tab.targetId)
-    const fallback = tabs[closingIndex + 1] || tabs[closingIndex - 1]
-    const closingActiveTab = tab.targetId === currentTargetIdRef.current
+    if (chromeImportBusyRef.current || closingTabIds.current.has(tab.targetId)) return
+    closingTabIds.current.add(tab.targetId)
     try {
       const response = await fetch(`${BACKEND}/api/clawd/browser/close`, {
         method: 'POST',
@@ -480,19 +467,32 @@ function EmbeddedBrowserSidebar({ requestedUrl, browserProfile = 'openclaw', onC
         body: JSON.stringify({ targetId: tab.targetId, profile: browserProfile }),
       })
       if (!response.ok) throw new Error(await response.text())
-      if (closingActiveTab) {
+      closedTabIds.current.add(tab.targetId)
+      if (closedTabIds.current.size > 64) {
+        const oldest = closedTabIds.current.values().next().value
+        if (oldest) closedTabIds.current.delete(oldest)
+      }
+      const remaining = tabsRef.current.filter(candidate => candidate.targetId !== tab.targetId)
+      tabsRef.current = remaining
+      setTabs(remaining)
+      if (tab.targetId === currentTargetIdRef.current) {
         const previousScreenshotUrl = screenshotUrlRef.current
         currentTargetIdRef.current = ''
         screenshotUrlRef.current = ''
         setScreenshotUrl('')
         if (previousScreenshotUrl) URL.revokeObjectURL(previousScreenshotUrl)
-        if (fallback) selectTarget(fallback.targetId, fallback)
+        const next = remaining[0]
+        if (next) selectTarget(next.targetId, next)
+        else {
+          setActiveTargetId('')
+          setIsLoading(false)
+        }
       }
-      const remaining = await refreshTabs()
-      if (!remaining.length) await openNewTab()
-      else if (closingActiveTab && fallback) await focusTab(fallback)
+      await refreshTabs()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      closingTabIds.current.delete(tab.targetId)
     }
   }
 
@@ -535,9 +535,7 @@ function EmbeddedBrowserSidebar({ requestedUrl, browserProfile = 'openclaw', onC
       try {
         const currentTabs = await refreshTabs()
         if (cancelled) return
-        if (!currentTabs.length && !currentTargetIdRef.current) {
-          await navigate(requestedUrl || DEFAULT_BROWSER_URL)
-        } else if (currentTabs.length) setError('')
+        if (currentTabs.length) setError('')
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : String(err))
       }
@@ -549,7 +547,7 @@ function EmbeddedBrowserSidebar({ requestedUrl, browserProfile = 'openclaw', onC
       cancelled = true
       if (timer) window.clearTimeout(timer)
     }
-  }, [navigate, refreshTabs, requestedUrl])
+  }, [refreshTabs])
 
   useEffect(() => {
     let cancelled = false
@@ -802,7 +800,8 @@ function EmbeddedBrowserSidebar({ requestedUrl, browserProfile = 'openclaw', onC
           type="button"
           aria-label="Open in system browser"
           title="Open in system browser"
-          onClick={() => open(currentUrl)}
+          disabled={!activeTargetId || !/^https?:\/\//i.test(currentUrl)}
+          onClick={() => void open(currentUrl).catch(() => setError('Could not open the system browser.'))}
         >
           <ArrowTopRightOnSquareIcon />
         </button>
@@ -940,8 +939,11 @@ function EmbeddedBrowserSidebar({ requestedUrl, browserProfile = 'openclaw', onC
         )}
         {!screenshotUrl && !error && (
           <div className="EmbeddedBrowserLoading">
-            <ArrowPathIcon className="is-spinning" />
-            Starting shared browser…
+            {isLoading || activeTargetId ? (
+              <><ArrowPathIcon className="is-spinning" />Starting shared browser…</>
+            ) : (
+              <button type="button" disabled={chromeImportBusy} onClick={openNewTab}>Open a new tab</button>
+            )}
           </div>
         )}
         {error && (
