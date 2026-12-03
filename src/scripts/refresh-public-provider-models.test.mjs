@@ -4,6 +4,8 @@ import test from 'node:test'
 
 import {
   buildOpenAISource,
+  buildOpenRouterSource,
+  buildXaiSource,
   buildAnthropicSource,
   buildGeminiSource,
   canonicalAnthropicModelIdsFromHtml,
@@ -18,13 +20,15 @@ test('Gemini refresh selects recent text models and excludes specialized variant
     gemini-3.1-flash-lite gemini-3.1-flash-live-preview
     gemini-3.5-flash gemini-3.5-flash-lite gemini-3.5-transcribe
     gemini-3.6-flash gemini-3.7-flash gemini-3.8-flash gemini-3.7-flash-image
-    gemini-4-argon gemini-4-pro gemini-4-flash
+    gemini-4-argon gemini-4-hydrogen gemini-4-neon gemini-4-carbon gemini-4-pro gemini-4-flash
     gemini-38-flash
     gemini-2.15-flash gemini-2.15-flash-lite
   `
 
   assert.deepEqual(canonicalGeminiModelIdsFromHtml(html), [
-    'gemini-4-argon',
+    'gemini-4-hydrogen',
+    'gemini-4-neon',
+    'gemini-4-carbon',
     'gemini-3.8-flash',
     'gemini-3.6-flash',
     'gemini-3.5-flash-lite',
@@ -53,7 +57,6 @@ test('OpenAI refresh excludes GPT-6.1 until the desktop route supports it', () =
 
   assert.deepEqual(ids, [
     'gpt-6-astra',
-    'gpt-6.2',
     'gpt-6',
     'gpt-5.6',
     'gpt-5.5',
@@ -65,7 +68,7 @@ test('OpenAI refresh excludes GPT-6.1 until the desktop route supports it', () =
   assert.match(source, /id: 'gpt-6-astra'/)
   assert.doesNotMatch(source, /id: 'gpt-6\.1'/)
   assert.doesNotMatch(source, /id: 'gpt-6\.1-sol'/)
-  assert.match(source, /id: 'gpt-6\.2'/)
+  assert.doesNotMatch(source, /id: 'gpt-6\.2(?:-astra)?'/)
   assert.doesNotMatch(source, /id: 'gpt-6\.2-sol'/)
   assert.match(source, /DEFAULT_OPENAI_MODEL = 'gpt-5-mini'/)
 })
@@ -136,4 +139,42 @@ test('new public catalog choices do not change hosted Knapsack tiers', () => {
   assert.match(source, /id: 'anthropic\/claude-haiku-4-5', name: 'Standard'/)
   assert.match(source, /id: 'anthropic\/claude-sonnet-5', name: 'Plus'/)
   assert.match(source, /DEFAULT_KNAPSACK_ANTHROPIC_MODEL = 'anthropic\/claude-haiku-4-5'/)
+})
+
+test('OpenRouter exposes exact listed Gemini 4 chat IDs, not aliases or batch models', () => {
+  const source = buildOpenRouterSource(new Set([
+    'google/gemini-4-hydrogen', 'google/gemini-4-neon', 'google/gemini-4-carbon',
+    'google/gemini-4-argon', 'google/gemini-4-carbon:batch', '~google/gemini-carbon-latest',
+  ]))
+  for (const model of ['hydrogen', 'neon', 'carbon']) {
+    assert.ok(source.includes("id: 'google/gemini-4-" + model + "'"))
+  }
+  assert.doesNotMatch(source, /argon|:batch|carbon-latest/)
+  assert.match(source, /DEFAULT_OPENROUTER_MODEL = 'qwen\/qwen3\.8-27b:free'/)
+  assert.doesNotMatch(buildOpenRouterSource(new Set(['google/gemini-4-carbon:batch'])), /gemini-4-/)
+  const direct = buildGeminiSource(['gemini-3.8-flash'])
+  assert.doesNotMatch(direct, /gemini-4-/)
+})
+
+test('checked-in OpenRouter catalog round-trips through its generator', () => {
+  const catalog = fs.readFileSync(new URL('../src/utils/openRouterModels.ts', import.meta.url), 'utf8')
+  const ids = new Set([...catalog.matchAll(/\{ id: '([^']+)'/g)].map(match => match[1]))
+  assert.equal(buildOpenRouterSource(ids), catalog)
+})
+
+test('Gemini 4 requires a Developer API key and preserves compatibility entries', () => {
+  const source = buildGeminiSource(['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-3.8-flash'])
+  for (const tier of ['hydrogen', 'neon', 'carbon']) {
+    assert.match(source, new RegExp("id: 'gemini-4-" + tier + "'[^\\n]*apiKeyOnly: true"))
+  }
+  assert.doesNotMatch(source.split("\n").find(line => line.includes("id: 'gemini-3.8-flash'")), /apiKeyOnly/)
+})
+
+test('retired model choices and unsupported OpenAI tool routes stay out of the picker', () => {
+ const xai = buildXaiSource('grok-4.7 grok-4.3 grok-build-0.1')
+ assert.doesNotMatch(xai, /grok-build-0.1/)
+ assert.equal((buildXaiSource('grok-4.3').match(/id: 'grok-4.3'/g) || []).length, 1)
+ const anthropic = buildAnthropicSource(['claude-opus-5-5','claude-opus-4-1','claude-sonnet-4-5','claude-sonnet-5-5'])
+ assert.doesNotMatch(anthropic, /claude-opus-4-1|claude-sonnet-4-5/)
+ assert.deepEqual(canonicalOpenAIModelIdsFromHtml('gpt-6.2 gpt-6.2-astra gpt-6.2-sol'), [])
 })

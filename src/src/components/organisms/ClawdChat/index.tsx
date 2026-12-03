@@ -9009,7 +9009,7 @@ ${actualText}`
 
                 const models = p.id === 'openai' ? OPENAI_MODELS
                   : p.id === 'anthropic' ? ANTHROPIC_MODELS
-                  : p.id === 'gemini' ? GEMINI_MODELS
+                  : p.id === 'gemini' ? GEMINI_MODELS.filter(model => !model.apiKeyOnly || savedProviderKeys.gemini || (selectedProvider === 'gemini' && Boolean(apiKey.trim())))
                   : p.id === 'xai' ? XAI_MODELS
                   : p.id === 'openrouter' ? OPENROUTER_MODELS
                   : p.id === 'trustedrouter' ? TRUSTEDROUTER_MODELS

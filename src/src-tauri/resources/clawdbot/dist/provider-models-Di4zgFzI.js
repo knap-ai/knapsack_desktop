@@ -78,6 +78,15 @@ function buildGoogleTemplateSources(params) {
 function resolveGoogleGeminiForwardCompatModel(params) {
 	const trimmed = normalizeGeminiProRequestId(params.ctx.modelId.trim());
 	const lower = normalizeOptionalLowercaseString(googleFamilyModelId(trimmed)) ?? "";
+	// Gemini 4 public Developer API models do not imply Gemini CLI or OAuth access.
+	if (/^gemini-4-(hydrogen|neon|carbon)$/.test(lower)) {
+		if (params.providerId !== "google") return;
+		return cloneGoogleTemplateModel({
+			providerId: "google", templateProviderId: "google", modelId: lower,
+			templateIds: [...GEMINI_3_1_FLASH_TEMPLATE_IDS, ...GEMINI_3_1_PRO_TEMPLATE_IDS],
+			ctx: params.ctx, patch: { reasoning: true, contextWindow: 1048576, maxTokens: 65536, input: ["text", "image"] }
+		});
+	}
 	let family;
 	let patch;
 	if (lower.startsWith(GEMINI_2_5_PRO_PREFIX)) family = {
@@ -137,7 +146,7 @@ function resolveGoogleGeminiForwardCompatModel(params) {
 }
 function isModernGoogleModel(modelId) {
 	const lower = normalizeOptionalLowercaseString(modelId) ?? "";
-	return lower.startsWith("gemini-2.5") || lower.startsWith("gemini-3") || lower === GEMINI_PRO_LATEST_ID || lower === GEMINI_FLASH_LATEST_ID || lower === GEMINI_FLASH_LITE_LATEST_ID || lower.startsWith(GEMMA_PREFIX);
+	return lower.startsWith("gemini-2.5") || lower.startsWith("gemini-3") || /^gemini-4-(hydrogen|neon|carbon)$/.test(lower) || lower === GEMINI_PRO_LATEST_ID || lower === GEMINI_FLASH_LATEST_ID || lower === GEMINI_FLASH_LITE_LATEST_ID || lower.startsWith(GEMMA_PREFIX);
 }
 //#endregion
 export { resolveGoogleGeminiForwardCompatModel as n, isModernGoogleModel as t };
