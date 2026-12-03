@@ -31,7 +31,7 @@ export function inferenceSessionContext<T extends {ts: number}>(
   boundary: ReturnType<typeof nextInferenceSession> | null,
 ) {
   return boundary
-    ? { sessionId: `${base}-fresh-${boundary.id}`, history: history.filter(item => item.ts > boundary.startedAt) }
+    ? { sessionId: `fresh-${boundary.id}-${base}`, history: history.filter(item => item.ts > boundary.startedAt) }
     : { sessionId: base, history }
 }
 

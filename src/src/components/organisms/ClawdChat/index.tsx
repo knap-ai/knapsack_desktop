@@ -2086,6 +2086,7 @@ export default function ClawdChat({ onNotesEditRequest, active = true, foregroun
   const sharedBusyRef = useRef(false)
   const sharedSessionRef = useRef<string | null>(null)
   const inferenceSessionRef = useRef<ReturnType<typeof nextInferenceSession> | null>(privacyInferenceBoundary())
+  const lastDispatchedInferenceRef = useRef(getActiveModelLabel())
   const sharedChatEpoch = useRef(0)
   const localConversationBeforeSharing = useRef<Msg[] | null>(null)
   const [chatFindOpen, setChatFindOpen] = useState(false)
@@ -5287,8 +5288,8 @@ export default function ClawdChat({ onNotesEditRequest, active = true, foregroun
 
   const doSend = async (text: string, attachmentOverride?: Attachment[], explicitComposerAction = false) => {
     if (!chatMountedRef.current) return
-    if (privacyModeIsChanging()) {
-      pushAssistant('Privacy settings are updating. Send your message once the new mode is shown.')
+    if (privacyModeIsChanging() || savingKey) {
+      pushAssistant('Inference settings are updating. Send your message once the new route is shown.')
       return
     }
     if (/^\/(new|reset)$/i.test(text.trim()) && !(attachmentOverride?.length || attachedFiles.length)) {
@@ -5321,7 +5322,7 @@ export default function ClawdChat({ onNotesEditRequest, active = true, foregroun
       const latest = providerSelectionRefreshRef.current
       refresh = latest === refresh ? null : latest
     }
-    if (privacyModeIsChanging() || executionEpoch !== sharedChatEpoch.current || quoteScopeAtSend !== quoteConversationRef.current) return
+    if (privacyModeIsChanging() || savingKey || executionEpoch !== sharedChatEpoch.current || quoteScopeAtSend !== quoteConversationRef.current) return
 
     // Execution modes and tone are global preferences. Snapshot localStorage
     // at send time so a retained chat can never use permissions disabled in a
@@ -5447,6 +5448,13 @@ export default function ClawdChat({ onNotesEditRequest, active = true, foregroun
           )
       return m ? `${providerAtSend}/${m}` : providerAtSend
     })()
+    // OpenClaw keeps provider overrides on existing sessions. A selection
+    // changed only within the same privacy mode must also get a fresh session.
+    const confirmedRoute = getActiveModelLabel(confirmedProvider, confirmedModelId)
+    if (lastDispatchedInferenceRef.current !== confirmedRoute) {
+      inferenceSessionRef.current = nextInferenceSession(crypto.randomUUID(), Date.now())
+      lastDispatchedInferenceRef.current = confirmedRoute
+    }
     const selectedModelForProvider = activeModelAtSend.includes('/')
       ? activeModelAtSend.split('/').slice(1).join('/')
       : ''
