@@ -1473,7 +1473,8 @@ pub async fn knapsack_chat_completions_proxy(
   body: web::Json<chat_agent::OaiChatReq>,
 ) -> impl Responder {
   let requested_model = body.model.trim();
-  let model = if requested_model.is_empty() {
+  // "default" is the gateway's bridge alias, not an upstream model ID.
+  let model = if requested_model.is_empty() || requested_model.eq_ignore_ascii_case("default") {
     knapsack_model(app_handle.get_ref())
   } else {
     normalize_provider_model("knapsack", requested_model)

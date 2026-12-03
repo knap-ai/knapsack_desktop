@@ -107,26 +107,29 @@ export default function PrivacyModeControl() {
         'zero-retention',
         provider === 'groq' ? groqConfirmed : undefined,
         false,
+        async () => {
+          const response = await fetch('http://127.0.0.1:8897/api/clawd/service/set-api-key', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              provider,
+              key: '',
+              model:
+                provider === 'knapsack'
+                  ? 'auto'
+                  : provider === 'trustedrouter'
+                    ? 'trustedrouter/zdr'
+                    : 'openai/gpt-oss-120b',
+            }),
+          })
+          const result = await response.json()
+          if (!response.ok || !result.success)
+            throw new Error('Connect this provider in AI Provider settings first, then return here.')
+          localStorage.setItem('moltbot_active_provider', provider)
+          window.dispatchEvent(new Event('provider-settings-changed'))
+          return provider
+        },
       )
-      const response = await fetch('http://127.0.0.1:8897/api/clawd/service/set-api-key', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          provider,
-          key: '',
-          model:
-            provider === 'knapsack'
-              ? 'auto'
-              : provider === 'trustedrouter'
-                ? 'trustedrouter/zdr'
-                : 'openai/gpt-oss-120b',
-        }),
-      })
-      const result = await response.json()
-      if (!response.ok || !result.success)
-        throw new Error('Connect this provider in AI Provider settings first, then return here.')
-      localStorage.setItem('moltbot_active_provider', provider)
-      window.dispatchEvent(new Event('provider-settings-changed'))
     } catch (e) {
       setError(String(e))
     } finally {
