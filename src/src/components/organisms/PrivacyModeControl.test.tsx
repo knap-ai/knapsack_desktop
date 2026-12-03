@@ -36,7 +36,7 @@ beforeEach(() => {
     provider_selection: 'knapsack',
   }
   mocks.initialize.mockResolvedValue(mocks.status)
-  mocks.save.mockImplementation(async (enabled, mode) => {
+  mocks.save.mockImplementation(async (enabled, mode, _confirm, _auto, select?: () => Promise<string>) => {
     mocks.status = {
       ...mocks.status,
       enabled,
@@ -44,6 +44,10 @@ beforeEach(() => {
       inference: enabled ? mode : 'normal',
     }
     window.dispatchEvent(new Event('privacy-mode-changed'))
+    if (select) {
+      mocks.status = { ...mocks.status, provider_selection: await select() }
+      window.dispatchEvent(new Event('privacy-mode-changed'))
+    }
     return mocks.status
   })
   mocks.open.mockResolvedValue(undefined)
@@ -90,13 +94,14 @@ it('keeps Groq confirmation required and sends the same explicit approved route'
     json: async () => ({ has_groq_key: true, success: true }),
   } as Response)
   fireEvent.click(use)
-  await waitFor(() => expect(mocks.save).toHaveBeenCalledWith(true, 'zero-retention', true, false))
+  await waitFor(() => expect(mocks.save).toHaveBeenCalledWith(true, 'zero-retention', true, false, expect.any(Function)))
   await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
   expect(JSON.parse(String(vi.mocked(fetch).mock.calls[1][1]?.body))).toEqual({
     provider: 'groq',
     key: '',
     model: 'openai/gpt-oss-120b',
   })
+  await waitFor(() => expect(mocks.status.provider_selection).toBe('groq'))
 })
 it('retains on-device setup and changes policy only after explicit selection', async () => {
   await openDialog()
