@@ -39,7 +39,6 @@ import { SignInDialog } from './components/SigninDialog'
 import AutomationLabModal from 'src/components/molecules/AutomationLabModal'
 import EmailComposeDrawer from 'src/components/molecules/EmailComposeDrawer'
 import EmailNotificationDrawer from 'src/components/molecules/EmailNotificationDrawer'
-import HeaderRecording from 'src/components/molecules/HeaderRecording'
 import ActivityPanel from 'src/components/organisms/ActivityPanel'
 import CenterWorkspace, { SubTabChoices } from 'src/components/organisms/CenterWorkspace'
 import ClawdChat from 'src/components/organisms/ClawdChat'
@@ -669,15 +668,6 @@ function Home({
         />
       )}
       <Header
-        leftComponent={
-          recordingHandlers.activeRecordingThreadId !== null && (
-            <HeaderRecording key={recordingHandlers.activeRecordingThreadId} isPaused={recordingHandlers.isPaused}
-              onOpenMeeting={feed.currentFeedItem()?.threads?.some((thread: { id: number }) => thread.id === recordingHandlers.activeRecordingThreadId) ? undefined : () => {
-                void feed.handleClickRecording(recordingHandlers.activeRecordingThreadId).catch(() => {})
-              }}
-            />
-          )
-        }
         centeredComponent={<PrivacyModeControl />}
         middleRightComponent={
           <div className="flex items-center gap-2">
@@ -786,6 +776,8 @@ function Home({
             recordingActionLabel={recordingActionLabel}
             recordingActionPending={recordingActionPending}
             recordingActionFailed={recordingActionFailed}
+            activeRecordingThreadId={recordingHandlers.activeRecordingThreadId}
+            recordingPaused={recordingHandlers.isPaused}
             onConnectCalendar={() => onConnectAccountClick([ConnectionKeys.GOOGLE_CALENDAR])}
             onMeetingSelect={() => {
               clearMeetingChat()

@@ -223,7 +223,12 @@ test('global recorder never starts the selected event, waits for ack, and opens 
       handleClickRecording: async id => { calls.push(['open', id]) },
     },
   }
-  vm.runInNewContext(body, context)
+  let ts
+  try { ts = require('typescript') } catch { ts = require('../src-tauri/resources/clawdbot/node_modules/typescript') }
+  const compiled = ts.transpileModule(body, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+  }).outputText
+  vm.runInNewContext(compiled, context)
   context.quickNoteActionRef.current()
   assert.deepEqual(calls, [['new', false]])
   context.recordingActionPending = true
@@ -255,4 +260,34 @@ test('a failed ad-hoc capture retries its own note and waits for native confirma
   assert.match(nav, /aria-busy=\{recordingActionPending\}/)
   assert.match(welcome, /onClick=\{onRecordingAction \?\?/)
   assert.doesNotMatch(welcome, />\s*\+ Quick note/)
+})
+
+test('meeting actions wrap by available space rather than forcing a second row', () => {
+  const styles = source('main.css')
+  const notes = source('components/organisms/MeetingNotesMode/index.tsx')
+  assert.match(styles, /\.notetaker-note__heading-layout\s*\{[^}]*display: flex;[^}]*flex-wrap: wrap;/)
+  assert.match(styles, /\.notetaker-note__heading-layout > :first-child\s*\{\s*flex: 1 1 230px;/)
+  assert.match(styles, /\.notetaker-note__record-controls\s*\{[^}]*max-width: 100%;[^}]*flex-wrap: wrap;/)
+  assert.equal(notes.match(/className="notetaker-note__record-controls"/g)?.length, 2, 'loading and editor use the responsive row')
+})
+
+test('the recording status replaces the sidebar record action in both layouts, not the app header', () => {
+  const home = source('components/templates/Home/Home.tsx')
+  const sidebar = source('components/organisms/NotetakerSidebar/index.tsx')
+  const controls = source('components/molecules/HeaderRecording/index.tsx')
+  assert.doesNotMatch(home, /<HeaderRecording/)
+  assert.match(home, /activeRecordingThreadId=\{recordingHandlers.activeRecordingThreadId\}/)
+  assert.match(sidebar, /<HeaderRecording[^\n]+compact[^\n]+onOpenMeeting=\{onQuickNote\}/)
+  assert.match(sidebar, /notetaker-sidebar__bottom"[\s\S]*?<HeaderRecording[^\n]+onOpenMeeting=\{onQuickNote\}/)
+  assert.match(sidebar, /activeRecordingThreadId == null && <button/)
+  assert.match(controls, /onClick=\{onOpenMeeting\}/)
+  assert.match(controls, /disabled=\{stopPending\}/)
+  assert.match(controls, /invoke\('emit_stop_events'\)/)
+})
+
+test('external indicator is vertical in both the web view and native window', () => {
+  const pill = source('components/molecules/RecordingIndicator/index.tsx')
+  const native = source('../src-tauri/src/main.rs')
+  assert.match(pill, /flexDirection: 'column'/)
+  assert.match(native, /"recording-indicator",[\s\S]*?\.inner_size\(64\.0, 112\.0\)/)
 })

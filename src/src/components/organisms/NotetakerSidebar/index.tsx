@@ -13,6 +13,7 @@ import {
   TeamAgent,
   TeamGroup,
 } from 'src/agents/teamRoster'
+import HeaderRecording from 'src/components/molecules/HeaderRecording'
 import UpcomingCalendarEvents from './UpcomingCalendarEvents'
 import { Connection, hasCalendarCapability } from 'src/api/connections'
 import { FeedItem } from 'src/api/feed_items'
@@ -43,6 +44,8 @@ interface NotetakerSidebarProps {
   recordingActionLabel?: string
   recordingActionPending?: boolean
   recordingActionFailed?: boolean
+  activeRecordingThreadId?: number | null
+  recordingPaused?: boolean
   isAnyRecording?: boolean
   onConnectCalendar: () => void
   onMeetingSelect?: () => void
@@ -251,6 +254,8 @@ function NotetakerSidebar({
   recordingActionLabel = isAnyRecording ? 'Open recording' : 'New recording',
   recordingActionPending = false,
   recordingActionFailed = false,
+  activeRecordingThreadId,
+  recordingPaused = false,
   onConnectCalendar,
   onMeetingSelect,
   onMeetingChatSelect,
@@ -592,11 +597,13 @@ function NotetakerSidebar({
           </svg>
         </button>
         <div className="notetaker-sidebar__icon-bottom">
-          <button className="notetaker-sidebar__icon-btn notetaker-sidebar__record-action" onClick={onQuickNote} title={recordingActionLabel} aria-label={recordingActionLabel}
+          {activeRecordingThreadId != null ? (
+            <HeaderRecording key={activeRecordingThreadId} compact isPaused={recordingPaused} onOpenMeeting={onQuickNote} />
+          ) : <button className="notetaker-sidebar__icon-btn notetaker-sidebar__record-action" onClick={onQuickNote} title={recordingActionLabel} aria-label={recordingActionLabel}
             disabled={recordingActionPending}
             aria-busy={recordingActionPending}>
             {noteIcon}
-          </button>
+          </button>}
           <button
             className={`notetaker-sidebar__icon-btn ${isChatActive ? 'notetaker-sidebar__icon-btn--active' : ''}`}
             onClick={() => onTabChange(TabChoices.Openclaw)}
@@ -1351,8 +1358,11 @@ function NotetakerSidebar({
         {recordingActionFailed && (
           <p className="px-2 text-xs" role="status">Recording didn’t start. Check your microphone and retry.</p>
         )}
+        {activeRecordingThreadId != null && (
+          <HeaderRecording key={activeRecordingThreadId} isPaused={recordingPaused} onOpenMeeting={onQuickNote} />
+        )}
         <div className="notetaker-sidebar__bottom-actions">
-          <button
+          {activeRecordingThreadId == null && <button
             className="notetaker-sidebar__bottom-action notetaker-sidebar__record-action"
             onClick={onQuickNote}
             title={recordingActionLabel}
@@ -1363,7 +1373,7 @@ function NotetakerSidebar({
           >
             {noteIcon}
             <span>{recordingActionLabel}</span>
-          </button>
+          </button>}
           <button
             className={`notetaker-sidebar__bottom-action ${isChatActive ? 'notetaker-sidebar__bottom-action--active' : ''}`}
             onClick={() => onTabChange(TabChoices.Openclaw)}

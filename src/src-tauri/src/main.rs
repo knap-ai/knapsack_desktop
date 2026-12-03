@@ -2132,7 +2132,7 @@ async fn run_app() {
         WindowUrl::App("recording-indicator.html".into()),
       )
       .title("Recording")
-      .inner_size(164.0, 40.0)
+      .inner_size(64.0, 112.0)
       .resizable(false)
       .decorations(false)
       .always_on_top(true)
@@ -2146,16 +2146,17 @@ async fn run_app() {
 
       let rec_indicator_window = rec_indicator_builder.build()?;
 
-      // Position recording indicator at bottom-right of screen
+      // Position the vertical pill at the right edge, centered on the monitor.
       if let Ok(Some(monitor)) = rec_indicator_window.current_monitor() {
         let screen_size = monitor.size();
         let scale_factor = monitor.scale_factor();
         let screen_width_logical = screen_size.width as f64 / scale_factor;
         let screen_height_logical = screen_size.height as f64 / scale_factor;
-        let indicator_width = 180.0_f64;
-        let indicator_height = 48.0_f64;
-        let indicator_x = (screen_width_logical - indicator_width - 24.0) * scale_factor;
-        let indicator_y = ((screen_height_logical - indicator_height) / 2.0) * scale_factor;
+        let indicator_width = 64.0_f64;
+        let indicator_height = 112.0_f64;
+        let monitor_origin = monitor.position();
+        let indicator_x = monitor_origin.x as f64 + (screen_width_logical - indicator_width - 24.0) * scale_factor;
+        let indicator_y = monitor_origin.y as f64 + ((screen_height_logical - indicator_height) / 2.0) * scale_factor;
         rec_indicator_window
           .set_position(tauri::Position::Physical(tauri::PhysicalPosition {
             x: indicator_x as i32,
