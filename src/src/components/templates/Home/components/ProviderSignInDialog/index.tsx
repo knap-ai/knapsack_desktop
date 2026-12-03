@@ -101,7 +101,7 @@ const PROVIDER_CONFIGS: ProviderConfig[] = [
   {
     id: 'gemini',
     name: 'Gemini',
-    description: 'Gemini 3.8 Flash, 3.7 Flash, 3.5 Flash-Lite — sign in with Google',
+    description: 'Gemini 4 with a Developer API key, or sign in with Google for compatible models',
     keyPrefix: 'AIza',
     helpUrl: 'https://aistudio.google.com/apikey',
     helpLabel: 'aistudio.google.com/apikey',

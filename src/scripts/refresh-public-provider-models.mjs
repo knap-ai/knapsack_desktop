@@ -15,7 +15,9 @@ const ANTHROPIC_SOURCE_URLS = [
 ]
 const GEMINI_SOURCE_URLS = [
   'https://ai.google.dev/gemini-api/docs/models',
-  'https://ai.google.dev/gemini-api/docs/models/gemini-4-argon',
+  'https://aistudio.google.com/docs/models/gemini-4-hydrogen',
+  'https://aistudio.google.com/docs/models/gemini-4-neon',
+  'https://aistudio.google.com/docs/models/gemini-4-carbon',
   'https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash',
   'https://ai.google.dev/gemini-api/docs/deprecations',
 ]
@@ -27,6 +29,7 @@ const BASELINE_OPENAI_MODEL_IDS = ['gpt-5.5', 'gpt-5.4', 'o3', 'gpt-5-mini']
 
 const FAMILY_ORDER = ['fable', 'opus', 'sonnet', 'haiku']
 const FAMILY_RANK = new Map(FAMILY_ORDER.map((family, index) => [family, index]))
+const RETIRED_DIRECT_ANTHROPIC_MODEL_IDS = new Set(['claude-opus-4-1', 'claude-sonnet-4-5'])
 const ANTHROPIC_MODEL_ID_PATTERN = /\bclaude-(fable|opus|sonnet|haiku)-\d[\da-z.-]*\b/gi
 
 const ANTHROPIC_OUTPUT_PATH = path.resolve(process.cwd(), 'src/utils/anthropicModels.ts')
@@ -69,7 +72,7 @@ export function canonicalAnthropicModelIdsFromHtml(html) {
   const ids = new Set()
   for (const match of html.matchAll(ANTHROPIC_MODEL_ID_PATTERN)) {
     const normalized = normalizeAnthropicModelId(match[0].toLowerCase())
-    if (normalized) ids.add(normalized)
+    if (normalized && !RETIRED_DIRECT_ANTHROPIC_MODEL_IDS.has(normalized)) ids.add(normalized)
   }
   return ids
 }
@@ -180,6 +183,7 @@ function anthropicFamilyHeadline(ids, family) {
 }
 
 export function buildAnthropicSource(ids) {
+  ids = ids.filter(id => !RETIRED_DIRECT_ANTHROPIC_MODEL_IDS.has(id))
   const idsByFamily = new Map()
   for (const modelId of ids) {
     const family = anthropicFamilyFromModelId(modelId)
@@ -245,7 +249,7 @@ const OPENAI_MODEL_ID_PATTERN = /\b(?:gpt-\d+(?:\.\d+)?(?:-[a-z0-9.]+)?|o3)\b/gi
 // implemented and exercised end to end.
 // Historical family references are not callable aliases. Their canonical
 // gpt-4.5-preview and gpt-3.5-turbo models are also shut down.
-const UNSUPPORTED_DESKTOP_OPENAI_MODEL_IDS = new Set(['gpt-6.1', 'gpt-6.1-sol', 'gpt-4.5', 'gpt-3.5'])
+const UNSUPPORTED_DESKTOP_OPENAI_MODEL_IDS = new Set(['gpt-6.1', 'gpt-6.1-sol', 'gpt-6.2', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-4.5', 'gpt-3.5'])
 
 function openAIVersionParts(modelId) {
   const match = modelId.match(/^gpt-(\d+(?:\.\d+)?)/)
@@ -321,7 +325,7 @@ export const DEFAULT_OPENAI_MODEL = '${ids.includes('gpt-5-mini') ? 'gpt-5-mini'
 `
 }
 
-const GEMINI_MODEL_ID_PATTERN = /\bgemini-(?:4-argon|\d+(?:\.\d+)?-(?:flash-lite|flash|pro)(?:-preview)?)(?![\da-z-])/gi
+const GEMINI_MODEL_ID_PATTERN = /\bgemini-(?:4-(?:argon|hydrogen|neon|carbon)|\d+(?:\.\d+)?-(?:flash-lite|flash|pro)(?:-preview)?)(?![\da-z-])/gi
 const DEPRECATED_GEMINI_MODEL_IDS = new Set(['gemini-3.7-flash', 'gemini-3.5-flash'])
 // Google availability alone is insufficient: selectable desktop models must also
 // resolve through the pinned OpenClaw/pi-ai runtime used by ordinary chats.
@@ -362,7 +366,7 @@ export function canonicalGeminiModelIdsFromHtml(html) {
       .filter((id) => geminiVersionParts(id)[0] <= 9),
   )
 
-  const argon = discovered.has('gemini-4-argon') ? ['gemini-4-argon'] : []
+  const fourthGeneration = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon'].filter(id => discovered.has(id))
 
   const flash = [...discovered]
     .filter(
@@ -386,11 +390,14 @@ export function canonicalGeminiModelIdsFromHtml(html) {
     .sort(compareGeminiVersions)
     .slice(0, 2)
 
-  return [...argon, ...flash, ...flashLite]
+  return [...fourthGeneration, ...flash, ...flashLite]
 }
 
 function geminiDisplayName(modelId) {
-  if (modelId === 'gemini-4-argon') return 'Gemini 4 Argon'
+  if (modelId.startsWith('gemini-4-')) {
+    const tier = modelId.slice('gemini-4-'.length)
+    return `Gemini 4 ${tier.charAt(0).toUpperCase()}${tier.slice(1)}`
+  }
   const version = geminiVersionParts(modelId).join('.')
   const family = geminiFamily(modelId)
   const familyName = family === 'flash-lite' ? 'Flash Lite' : family === 'flash' ? 'Flash' : 'Pro'
@@ -398,8 +405,10 @@ function geminiDisplayName(modelId) {
 }
 
 function geminiDescription(modelId, rankWithinFamily) {
+  if (modelId === 'gemini-4-hydrogen') return 'Fast Gemini 4 for everyday work · Gemini API key'
+  if (modelId === 'gemini-4-neon') return 'Gemini 4 for code and tool use · Gemini API key'
+  if (modelId === 'gemini-4-carbon') return 'Gemini 4 for complex reasoning · Gemini API key'
   const family = geminiFamily(modelId)
-  if (family === 'argon') return 'Flagship reasoning model for complex work (paid Gemini API tier)'
   if (family === 'pro') return 'Most capable Gemini reasoning model for complex work'
   if (family === 'flash-lite') return rankWithinFamily === 0
     ? 'Latest cost-efficient Gemini model for high-volume tasks'
@@ -422,6 +431,7 @@ export function buildGeminiSource(ids) {
       id,
       name: geminiDisplayName(id),
       description: geminiDescription(id, rank),
+      apiKeyOnly: id.startsWith('gemini-4-'),
     }
   })
   const providerDescription = models.slice(0, 4).map((model) => model.name.replace('Gemini ', '')).join(', ')
@@ -434,10 +444,11 @@ export type GeminiModelOption = {
   name: string
   description: string
   vision?: boolean
+  apiKeyOnly?: boolean
 }
 
 export const GEMINI_MODELS: GeminiModelOption[] = [
-${models.map((model) => `  { id: '${escapeSingleQuotes(model.id)}', name: '${escapeSingleQuotes(model.name)}', description: '${escapeSingleQuotes(model.description)}', vision: true },`).join('\n')}
+${models.map((model) => `  { id: '${escapeSingleQuotes(model.id)}', name: '${escapeSingleQuotes(model.name)}', description: '${escapeSingleQuotes(model.description)}', vision: true${model.apiKeyOnly ? ', apiKeyOnly: true' : ''} },`).join('\n')}
 ]
 
 export const GEMINI_PROVIDER_DESCRIPTION = 'Gemini ${escapeSingleQuotes(providerDescription)}'
@@ -536,21 +547,14 @@ export const DEFAULT_OPENROUTER_MODEL = '${escapeSingleQuotes(choices[1]?.id ?? 
 `
 }
 
-function buildXaiSource(html) {
-  const has = (needle) => html.includes(needle)
+export function buildXaiSource(html) {
   const choices = [
-    {
-      id: has('grok-4.7') ? 'grok-4.7' : 'grok-4.3',
+    ...(html.includes('grok-4.7') ? [{
+      id: 'grok-4.7',
       name: 'Grok 4.7',
       description: 'Current xAI flagship for code, tool calling, and general work',
       vision: true,
-    },
-    {
-      id: has('grok-build-0.1') ? 'grok-build-0.1' : 'grok-4.3',
-      name: 'Grok Build 0.1',
-      description: 'Specialized xAI model for agentic coding and web development',
-      vision: true,
-    },
+    }] : []),
     {
       id: 'grok-4.3',
       name: 'Grok 4.3',
