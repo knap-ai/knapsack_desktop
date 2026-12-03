@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/tauri'
+import { candidatesWithPreferredProvider } from './inferenceSession'
 import { isLocalModelTag } from './localModelSetup'
 
 const BASE = 'http://127.0.0.1:8897'
@@ -21,7 +22,9 @@ export async function selectPrivacyProvider(inference: string): Promise<string |
       }
     } catch { /* Setup UI offers installation/download when Ollama is absent. */ }
   }
-  for (const candidate of candidates) {
+  let preferred: string | null = null
+  try { preferred = localStorage.getItem(`knap.last-provider.${inference}`) } catch { /* use normal ordering */ }
+  for (const candidate of candidatesWithPreferredProvider(candidates, preferred)) {
     try {
       if (candidate.provider === 'ollama') {
         await api('/api/knapsack/ollama/configure', { enabled: true, cloud: false, model: candidate.model, base_url: 'http://127.0.0.1:11434' })
