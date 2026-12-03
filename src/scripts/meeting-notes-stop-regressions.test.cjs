@@ -21,8 +21,12 @@ test('a backend-confirmed automatic stop queues meeting-note synthesis', () => {
   assert.match(source, /let backendConfirmedStop = false/)
   assert.match(
     source,
-    /await stopRecord\([\s\S]*?backendConfirmedStop = true[\s\S]*?if \(stopSucceeded && \(wasRecording \|\| backendConfirmedStop\)\) \{[\s\S]*?const persistedNotes = await fetchNotes\(\)[\s\S]*?persistedNotes \?\? notesMarkdown/,
+    /await stopRecord\([\s\S]*?backendConfirmedStop = true[\s\S]*?if \(backendConfirmedStop\) \{[\s\S]*?const persistedNotes = await fetchNotes\(\)[\s\S]*?persistedNotes \?\? notesMarkdown/,
   )
+  assert.match(source, /if \(onConfirmedStop\) \{\s*if \(backendConfirmedStop\) onConfirmedStop\(\)/)
+  const view = fs.readFileSync(meetingNotesModePath, 'utf8')
+  assert.match(view, /finalizedNotesHandoff\.confirmed\(stopThreadId,/)
+  assert.match(view, /const draft = await fetchNotes\(undefined, true\)[\s\S]*?finalizedNotesHandoff\.claim\(finalizedReceipt, finalizedReceipt\)[\s\S]*?recordingHandlers\.generateNotes\(/)
   assert.doesNotMatch(source, /if \(wasRecording && stopSucceeded\) \{\s*await generateNotes/)
 })
 
@@ -31,7 +35,8 @@ test('opening a recorded meeting never regenerates notes as a navigation side ef
   const notesApiSource = fs.readFileSync(notesApiPath, 'utf8')
 
   const fetchNotesBody = source.match(/const fetchNotes = async[\s\S]*?\n  const checkTranscriptSaved = async/)?.[0] || ''
-  assert.match(fetchNotesBody, /const notesExist = data\?\.data\?\.exists === true/)
+  assert.match(fetchNotesBody, /typeof data\.data\.exists !== 'boolean'/)
+  assert.match(fetchNotesBody, /const notesExist\s*=\s*data\.data\.exists/)
   assert.doesNotMatch(fetchNotesBody, /generateNotes\(/)
   assert.doesNotMatch(source, /missingNotesRecoveryTriggeredRef/)
   assert.match(notesApiSource, /struct GetNotesResponse \{[\s\S]*?exists: bool/)
@@ -74,7 +79,11 @@ test('meeting navigation clears notes and rejects a late response from the previ
   assert.match(source, /const notesController = new AbortController\(\)/)
   assert.match(source, /void fetchNotes\(notesController\.signal\)/)
   assert.match(source, /notesController\.abort\(\)/)
-  assert.match(source, /signal\?\.aborted \|\| activeNotesThreadIdRef\.current !== requestedThreadId/)
+  assert.match(source, /aborted:signal\?\.aborted === true/)
+  assert.match(source, /sameMeeting:activeNotesThreadIdRef\.current === requestedThreadId && notesViewEpoch\.current === viewEpoch/)
+  assert.match(source, /if \(outcome === 'ignore'\) return null/)
+  const gate = fs.readFileSync(path.join(path.dirname(meetingNotesModePath), 'meetingNotesReadAdmission.ts'), 'utf8')
+  assert.match(gate, /if \(s\.aborted \|\| !s\.sameMeeting \|\| !s\.sameProfile \|\| !s\.sameEdit\)\s*return s\.forSynthesis \? 'reject-synthesis' : 'ignore'/)
 
   let activeThreadId = 1
   let renderedNotes = ''
