@@ -17,11 +17,13 @@ export function NameSpellingReview({
   text,
   onPreview,
   accountEmail,
+  compact = false,
 }: {
   editor: Editor | null
   text: string
   onPreview: () => void
   accountEmail?: string
+  compact?: boolean
 }) {
   const [user, setUser] = useState('')
   const [saved, setSaved] = useState<NameCorrection[]>([])
@@ -100,10 +102,29 @@ export function NameSpellingReview({
     }
   }
   return (
-    <details className="text-sm text-gray-600 my-2 border-b border-gray-200 pb-2">
-      <summary className="cursor-pointer">
-        Review name spellings · {saved.filter(v => v.enabled).length} remembered
-      </summary>
+    <details
+      className={compact ? 'meeting-spelling-review text-sm text-gray-600' : 'text-sm text-gray-600 my-2 border-b border-gray-200 pb-2'}
+      onKeyDown={event => {
+        if (compact && event.key === 'Escape' && event.currentTarget.open) {
+          event.stopPropagation()
+          event.currentTarget.open = false
+          event.currentTarget.querySelector('summary')?.focus()
+        }
+      }}
+    >
+      {compact ? (
+        <summary className="meeting-spelling-review__toggle" title="Review name spellings" aria-label="Review name spellings">
+          <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M3 17 8.5 5 14 17M5 13h7m2 4 2.5 2.5L22 14" />
+          </svg>
+        </summary>
+      ) : (
+        <summary className="cursor-pointer">
+          Review name spellings · {saved.filter(v => v.enabled).length} remembered
+        </summary>
+      )}
+      <div className={compact ? 'meeting-spelling-review__popover' : undefined}>
+      {compact && <strong>Review name spellings</strong>}
       <p className="my-2">
         Check names when useful. Suggestions may include ordinary words; they are not marked as
         errors. Remembered spellings guide future meeting notes on this device and may be sent to
@@ -234,6 +255,7 @@ export function NameSpellingReview({
         automatically.
       </p>
       <p role="status">{status}</p>
+      </div>
     </details>
   )
 }
