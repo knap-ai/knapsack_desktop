@@ -22,6 +22,7 @@ pub struct TimelineSource {
   pub date_kind: String,
   pub url: Option<String>,
   pub account: Option<String>,
+  pub reader_sender_name: Option<String>,
   pub available: bool,
 }
 
@@ -75,15 +76,61 @@ fn header_name(header: &str, email: &str) -> Option<String> {
 
 fn timestamp(value: Option<i64>) -> Option<i64> { value.filter(|value| *value > 0 && *value < 32_503_680_000) }
 
-pub fn project_sources(conn: &Connection, entity_type: &str, entity_key: &str, saved_name: &str,
+/// Return only the name of an exact single From mailbox attributed to the
+/// current reader. A recipient, display-name match, or other profile's
+/// connected account cannot establish that attribution.
+fn reader_sender_name(sender: &str, account: &str, mailboxes: &[String]) -> Option<String> {
+  if sender.chars().any(char::is_control) { return None; }
+  let mailbox = account.trim();
+  if !mailboxes.iter().any(|allowed| allowed.eq_ignore_ascii_case(mailbox)) { return None; }
+  let addresses = mailparse::addrparse(sender).ok()?;
+  match addresses.as_slice() {
+    [mailparse::MailAddr::Single(address)] if address.addr.eq_ignore_ascii_case(mailbox) => {
+      address.display_name.as_deref().and_then(proper_name)
+    }
+    _ => None,
+  }
+}
+
+fn reader_mailboxes(conn: &Connection, owner_id: i64, profile_email: &str) -> rusqlite::Result<Vec<String>> {
+  // Resolve connected aliases through the native local Gmail grant, not a
+  // list of all inboxes on the machine. Never read or return its token.
+  let mut query = conn.prepare(
+    "SELECT DISTINCT trim(uc.calendar_account_email) FROM user_connections uc
+     JOIN connections c ON c.id = uc.connection_id
+     WHERE uc.user_id = ?1 AND c.provider = 'google' AND c.scope = ?2
+       AND length(trim(uc.token)) > 0 AND length(trim(uc.calendar_account_email)) > 0",
+  )?;
+  let mut accounts = query.query_map(
+    (owner_id, crate::connections::google::constants::GOOGLE_GMAIL_SCOPE),
+    |row| row.get::<_, String>(0),
+  )?.collect::<rusqlite::Result<Vec<_>>>()?;
+  accounts.push(profile_email.to_string());
+  Ok(accounts)
+}
+
+pub(super) fn project_for_current_reader(conn: &Connection, entity_type: &str, entity_key: &str, saved_name: &str,
   documents: &[SavedSource]) -> rusqlite::Result<TimelineData> {
+  let session = super::people_service::BackendSession::load_current(conn).ok();
+  let mailboxes = session.as_ref().and_then(|session| {
+    reader_mailboxes(conn, session.owner.id, &session.owner.email).ok()
+  }).unwrap_or_default();
+  let mut result = project_sources(conn, entity_type, entity_key, saved_name, documents, &mailboxes)?;
+  if session.as_ref().is_some_and(|session| session.current(conn).is_err()) {
+    for source in &mut result.sources { source.reader_sender_name = None; }
+  }
+  Ok(result)
+}
+
+fn project_sources(conn: &Connection, entity_type: &str, entity_key: &str, saved_name: &str,
+  documents: &[SavedSource], reader_mailboxes: &[String]) -> rusqlite::Result<TimelineData> {
   let mut sources = Vec::new();
   let mut names: BTreeMap<String, usize> = BTreeMap::new();
   for doc in documents.iter().take(2000) {
     let kind = doc.kind.as_deref().unwrap_or("manual");
     let mut source = TimelineSource { document_id: doc.document_id, source_id: doc.source_id.clone(),
       kind: kind.to_string(), occurred_at: None, date_kind: "unknown".into(), url: None,
-      account: None, available: false };
+      account: None, reader_sender_name: None, available: false };
     let id = doc.source_id.as_deref().and_then(|value| value.parse::<u64>().ok());
     match (kind, id) {
       ("email", Some(id)) => {
@@ -96,6 +143,7 @@ pub fn project_sources(conn: &Connection, entity_type: &str, entity_key: &str, s
           source.occurred_at = timestamp(date);
           source.date_kind = "occurred".into();
           source.account = Some(account.clone());
+          source.reader_sender_name = reader_sender_name(&sender, &account, reader_mailboxes);
           if entity_type == "person" {
             for header in [&sender, &recipient, &cc] {
               if let Some(name) = header_name(header, entity_key) { *names.entry(name).or_default() += 1; }
@@ -164,11 +212,11 @@ mod tests {
   fn resolves_source_date_and_exact_person_without_email_or_import_time_as_title() {
     let conn = db();
     conn.execute("INSERT INTO emails VALUES(1, 1000, ?1, '', '', 'owner@example.test', 'message', 'thread')", ["\"Rivera, Alberto\" <alberto@example.test>, Wrong <other@example.test>"]).unwrap();
-    let result = project_sources(&conn, "person", "alberto@example.test", "alberto@example.test", &[source("email", "1")]).unwrap();
+    let result = project_sources(&conn, "person", "alberto@example.test", "alberto@example.test", &[source("email", "1")], &[]).unwrap();
     assert_eq!(result.display_name.as_deref(), Some("Rivera, Alberto"));
     assert_eq!(result.sources[0].occurred_at, Some(1000));
     assert!(result.sources[0].url.as_deref().unwrap().contains("authuser=owner%40example.test#all/thread"));
-    let unknown = project_sources(&conn, "person", "other@example.test", "other@example.test", &[source("email", "99")]).unwrap();
+    let unknown = project_sources(&conn, "person", "other@example.test", "other@example.test", &[source("email", "99")], &[]).unwrap();
     assert!(unknown.display_name.is_none());
     assert!(unknown.sources[0].occurred_at.is_none());
     assert!(!unknown.sources[0].available);
@@ -178,20 +226,47 @@ mod tests {
     let conn = db();
     conn.execute("INSERT INTO calendar_events VALUES(1, 2000, ?1, 'personal@example.test')", [r#"[{"email":"alberto@example.test","name":"Alberto Rivera"},{"email":"other@example.test","name":"Wrong Person"}]"#]).unwrap();
     let docs = [source("calendar", "1")];
-    let person = project_sources(&conn, "person", "alberto@example.test", "", &docs).unwrap();
+    let person = project_sources(&conn, "person", "alberto@example.test", "", &docs, &[]).unwrap();
     assert_eq!(person.display_name.as_deref(), Some("Alberto Rivera"));
     assert_eq!(person.sources[0].occurred_at, Some(2000));
     assert!(person.sources[0].url.is_none());
-    let project = project_sources(&conn, "project", "partnership", "Partnership", &docs).unwrap();
+    let project = project_sources(&conn, "project", "partnership", "Partnership", &docs, &[]).unwrap();
     assert_eq!(project.sources.len(), 1);
     assert!(project.display_name.is_none());
     assert_eq!(proper_name("alberto@example.test"), None);
     assert_eq!(proper_name("Alberto Rivera"), Some("Alberto Rivera".into()));
   }
+
+  #[test]
+  fn only_exact_single_from_of_the_active_owners_mailbox_is_attributed() {
+    let conn = db();
+    conn.execute_batch("CREATE TABLE connections(id INTEGER, provider TEXT, scope TEXT);
+       INSERT INTO connections VALUES (1,'google','google_gmail_modify'),(2,'google','google_calendar_read');
+       CREATE TABLE user_connections(user_id INTEGER, connection_id INTEGER, calendar_account_email TEXT, token TEXT);
+       INSERT INTO user_connections VALUES (7,1,'alias@example.test','saved'),(8,1,'other@example.test','saved'),
+         (7,2,'calendar@example.test','saved'),(7,1,'empty@example.test','');").unwrap();
+    let accounts = reader_mailboxes(&conn, 7, "owner@example.test").unwrap();
+    assert_eq!(accounts, vec!["alias@example.test", "owner@example.test"]);
+    assert_eq!(reader_sender_name("\"Riley Example\" <ALIAS@example.test>", "alias@example.test", &accounts).as_deref(), Some("Riley Example"));
+    for (sender, mailbox) in [
+      ("Riley Example <other@example.test>", "alias@example.test"),
+      ("Riley Example <other@example.test>", "other@example.test"),
+      ("Riley Example <alias@example.test>, Another <other@example.test>", "alias@example.test"),
+      ("Riley Example <alias@example.test>", "owner@example.test"),
+      ("Riley Example <alias@example.test>", "microsoft:alias@example.test"),
+      ("Riley Example <alias@example.test>\r\nmalformed", "alias@example.test"),
+    ] {
+      assert!(reader_sender_name(sender, mailbox, &accounts).is_none());
+    }
+    conn.execute("INSERT INTO emails VALUES(1, 1000, ?1, ?2, '', 'alias@example.test', 'message', 'thread')",
+      ["Somebody Else <other@example.test>", "Riley Example <alias@example.test>"]).unwrap();
+    let result = project_sources(&conn, "person", "other@example.test", "", &[source("email", "1")], &accounts).unwrap();
+    assert!(result.sources[0].reader_sender_name.is_none());
+  }
   #[test]
   fn errors_are_not_empty_success_and_no_sources_means_no_unscoped_query() {
     let conn = Connection::open_in_memory().unwrap();
-    assert!(project_sources(&conn, "person", "a@example.test", "", &[]).unwrap().sources.is_empty());
-    assert!(project_sources(&conn, "person", "a@example.test", "", &[source("email", "1")]).is_err());
+    assert!(project_sources(&conn, "person", "a@example.test", "", &[], &[]).unwrap().sources.is_empty());
+    assert!(project_sources(&conn, "person", "a@example.test", "", &[source("email", "1")], &[]).is_err());
   }
 }
