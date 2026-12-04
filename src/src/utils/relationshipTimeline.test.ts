@@ -76,8 +76,9 @@ it('groups exact provider threads across weeks but never across inboxes or unrel
   expect(story).toHaveLength(5)
   const chapter = story.find(item => item.sources.some(item => item.document.id === 1))
   expect(chapter?.sources.map(item => item.document.id)).toEqual([1, 2])
-  expect(chapter?.summary).toBe('A reply with a revised proposal.\nSaved summary')
-  expect(story.find(item => item.sources[0].document.id === 6)?.summary).toBe(notes.summary)
+
+  expect(chapter?.beats.map(beat => beat.summary)).toEqual(['Saved summary', 'A reply with a revised proposal.'])
+  expect(story.find(item => item.sources[0].document.id === 6)?.beats[0].summary).toBe(notes.summary)
 })
 it('rejects executable or credential-bearing source links', () => {
   for (const value of [
@@ -93,4 +94,42 @@ it('rejects executable or credential-bearing source links', () => {
     safeTimelineDestination('https://mail.google.com/mail/?authuser=a%40example.test#all/id')?.kind,
   ).toBe('web')
   expect(safeTimelineDestination('/tmp/report.pdf')?.kind).toBe('file')
+})
+
+it('leads with the opening and includes the latest distinct dated changes without rewriting originals', () => {
+  const summaries = [
+    'Riley Example is requesting a meeting.',
+    'Riley Example asked to change the agenda.',
+    'Riley Example suggested a Friday call.',
+    'Riley Example confirmed only receipt, not a date.',
+  ]
+  const documents = summaries.map((summary, i) => ({ ...doc(i + 1, 'Topic'), summary })).reverse()
+  const sources = summaries.map((_, i) => ({
+    ...source(i + 1, 1700000000 + i * 86400),
+    url: 'https://mail.google.com/mail/?authuser=a%40example.test#all/abc',
+    readerSenderName: i === 0 ? 'Riley Example' : null,
+  }))
+  const [chapter] = buildRelationshipTimeline(documents, sources)
+  expect(chapter.beats.map(beat => [beat.source.evidence.documentId, beat.summary])).toEqual([
+    [1, 'You are requesting a meeting.'],
+    [3, summaries[2]],
+    [4, summaries[3]],
+  ])
+  expect(chapter.sources).toHaveLength(4)
+  expect(chapter.lastDate).toBe(sources[3].occurredAt)
+  expect(documents.map(document => document.summary)).toEqual([...summaries].reverse())
+})
+it('keeps prose unchanged when actor, source, or sentence attribution is ambiguous', () => {
+  for (const [meta, summary] of [
+    [{ readerSenderName: null }, 'Riley Example asked for numbers.'],
+    [{ readerSenderName: 'Riley Example', kind: 'meeting' }, 'Riley Example asked for numbers.'],
+    [{ readerSenderName: 'Riley Example', available: false }, 'Riley Example asked for numbers.'],
+    [{ readerSenderName: 'Riley Example' }, '“Riley Example asked for numbers.”'],
+    [{ readerSenderName: 'Riley Example' }, 'Riley Example and Casey confirmed receipt.'],
+    [{ readerSenderName: 'Riley Example' }, 'Casey said Riley Example confirmed receipt.'],
+  ] as const) {
+    const [chapter] = buildRelationshipTimeline([{ ...doc(1, 'Topic'), summary }],
+      [{ ...source(1, 1700000000), ...meta }])
+    expect(chapter.beats[0].summary).toBe(summary)
+  }
 })
