@@ -112,14 +112,14 @@ fn reader_mailboxes(conn: &Connection, owner_id: i64, profile_email: &str) -> ru
 // Timeline ships even with the meeting-People candidate disabled. Resolve the
 // persisted profile locally and require one exact UUID-and-email owner match.
 #[derive(PartialEq, Eq)]
-struct ReaderProfile {
-  uuid: String,
-  email: String,
+pub(crate) struct ReaderProfile {
+  pub(crate) uuid: String,
+  pub(crate) email: String,
   modified: std::time::SystemTime,
   digest: [u8; 32],
 }
 
-fn read_reader_profile(home: &std::path::Path) -> Option<ReaderProfile> {
+pub(crate) fn read_reader_profile(home: &std::path::Path) -> Option<ReaderProfile> {
   use sha2::{Digest, Sha256};
   use std::io::Read;
   let directory = home.join(".knapsack");
@@ -148,7 +148,7 @@ fn read_reader_profile(home: &std::path::Path) -> Option<ReaderProfile> {
   })
 }
 
-fn resolve_reader(conn: &Connection, uuid: &str, email: &str) -> Option<i64> {
+pub(crate) fn resolve_reader(conn: &Connection, uuid: &str, email: &str) -> Option<i64> {
   let mut query = conn.prepare(
     "SELECT id FROM users WHERE uuid = ?1 AND lower(trim(email)) = ?2 LIMIT 2",
   ).ok()?;
