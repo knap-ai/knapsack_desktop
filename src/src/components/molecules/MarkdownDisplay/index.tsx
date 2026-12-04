@@ -194,7 +194,7 @@ const MarkdownDisplay: React.FC<MarkdownDisplayProps> = ({
           span: ({ node, children, ...other }) => {
             const from = Number(node?.properties?.dataSpellingFrom), to = Number(node?.properties?.dataSpellingTo)
             return onSpellingClick && Number.isInteger(from) && Number.isInteger(to) && from >= 0 && to > from && to <= content.length
-              ? <button type="button" className="underline decoration-dotted bg-transparent text-inherit" aria-label={`Correct spelling: ${content.slice(from, to)}`} onClick={() => onSpellingClick(from, to)}>{children}</button>
+              ? <button type="button" className="meeting-spelling-match underline decoration-dotted text-inherit" aria-label={`Correct spelling: ${content.slice(from, to)}`} onClick={() => onSpellingClick(from, to)}>{children}</button>
               : <span {...other}>{children}</span>
           },
           h1: ({ node, ...props }) => <h1 className="text-lg font-InterTight font-bold mt-2 leading-7" {...props} />,
