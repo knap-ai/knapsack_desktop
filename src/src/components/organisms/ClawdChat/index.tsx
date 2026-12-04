@@ -21,7 +21,7 @@ import {
 } from 'src/utils/openaiModelSelection'
 import { GEMINI_MODELS } from 'src/utils/geminiModels'
 import { privacyInferenceBoundary, privacyModeIsChanging, privacyModeStatus } from 'src/utils/privacyMode'
-import { configuredInferenceDescription, inferenceSessionContext, isInferenceQuestion, nextInferenceSession } from 'src/utils/inferenceSession'
+import { configuredInferenceDescription, inferenceSessionContext, isGatewayContextOverflowReply, isInferenceQuestion, isWebCapabilityQuestion, nextInferenceSession, webCapabilityDescription } from 'src/utils/inferenceSession'
 import { SLACK_GUIDED_SETUP_PROMPT } from 'src/utils/slackGuidedSetup'
 import './style.scss'
 import { buildChatSeedHistory } from 'src/utils/chatSeedHistory'
@@ -5369,6 +5369,12 @@ export default function ClawdChat({ onNotesEditRequest, active = true, foregroun
       return
     }
 
+    if (isWebCapabilityQuestion(visibleText) && !notificationText && currentAttachments.length === 0 && !replyToMsg) {
+      pushUser(visibleText)
+      pushAssistant(webCapabilityDescription(privacyAtSend.inference, health?.browser_ok))
+      return
+    }
+
     // Check if we need to prompt for API key first
     if (!hasCompletedOnboarding) {
       const isCurrent = () => chatMountedRef.current && executionEpoch === sharedChatEpoch.current
@@ -6094,7 +6100,19 @@ ${actualText}`
                 // When the gateway surfaces an error (rate limit, auth, key), enrich the message
                 if (agentOut.gateway) {
                   const lowerReply = displayText.toLowerCase()
-                  if (lowerReply.includes('rate limit') || lowerReply.includes('rate_limit') ||
+                  if (isGatewayContextOverflowReply(rawReply)) {
+                    gatewayErrorReply = true
+                    // Keep the visible conversation. Only the next deliberate local send
+                    // gets a fresh runtime session; never replay the failed request.
+                    const canFreshenLocalContext = privacyAtSend.inference === 'local-only'
+                      && providerAtSend === 'ollama' && !requiresHarness && !sharedScopeRef.current
+                    if (canFreshenLocalContext) {
+                      inferenceSessionRef.current = nextInferenceSession(crypto.randomUUID(), Date.now())
+                      displayText = 'This conversation reached the on-device model’s context limit. Your chat history is still here. The next message will use a fresh model session. Cloud fallback stays off; your message wasn’t automatically resent as a new turn.'
+                    } else {
+                      displayText = friendlyError('Context overflow: ' + rawReply, activeModelAtSend)
+                    }
+                  } else if (lowerReply.includes('rate limit') || lowerReply.includes('rate_limit') ||
                       lowerReply.includes('spending cap') || lowerReply.includes('no api key found') ||
                       lowerReply.includes('configure auth for this agent')) {
                     gatewayErrorReply = true
