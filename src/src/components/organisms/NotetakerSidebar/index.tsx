@@ -1372,7 +1372,7 @@ function NotetakerSidebar({
             data-testid="qa-record-action"
           >
             {noteIcon}
-            <span>{recordingActionLabel}</span>
+            <span>{recordingActionLabel === 'New recording' ? 'New' : recordingActionLabel}</span>
           </button>}
           <button
             className={`notetaker-sidebar__bottom-action ${isChatActive ? 'notetaker-sidebar__bottom-action--active' : ''}`}
