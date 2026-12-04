@@ -109,14 +109,68 @@ fn reader_mailboxes(conn: &Connection, owner_id: i64, profile_email: &str) -> ru
   Ok(accounts)
 }
 
+// Timeline ships even with the meeting-People candidate disabled. Resolve the
+// persisted profile locally and require one exact UUID-and-email owner match.
+#[derive(PartialEq, Eq)]
+struct ReaderProfile {
+  uuid: String,
+  email: String,
+  modified: std::time::SystemTime,
+  digest: [u8; 32],
+}
+
+fn read_reader_profile(home: &std::path::Path) -> Option<ReaderProfile> {
+  use sha2::{Digest, Sha256};
+  use std::io::Read;
+  let directory = home.join(".knapsack");
+  let path = directory.join("profile.dat");
+  for item in [home, directory.as_path(), path.as_path()] {
+    if std::fs::symlink_metadata(item).ok()?.file_type().is_symlink() { return None; }
+  }
+  let file = std::fs::File::open(path).ok()?;
+  let metadata = file.metadata().ok()?;
+  if !metadata.is_file() || metadata.len() > 262144 { return None; }
+  let mut bytes = Vec::new();
+  file.take(262145).read_to_end(&mut bytes).ok()?;
+  if bytes.len() > 262144 { return None; }
+  let data: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+  let identity = &data["KN_PROFILE"];
+  let uuid = identity["uuid"].as_str()?;
+  let email = identity["email"].as_str()?.trim().to_lowercase();
+  let (local, domain) = email.split_once('@')?;
+  if uuid.trim().is_empty() || local.is_empty() || domain.is_empty()
+    || domain.contains('@') || email.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+    return None;
+  }
+  Some(ReaderProfile {
+    uuid: uuid.to_string(), email, modified: metadata.modified().ok()?,
+    digest: Sha256::digest(&bytes).into(),
+  })
+}
+
+fn resolve_reader(conn: &Connection, uuid: &str, email: &str) -> Option<i64> {
+  let mut query = conn.prepare(
+    "SELECT id FROM users WHERE uuid = ?1 AND lower(trim(email)) = ?2 LIMIT 2",
+  ).ok()?;
+  let mut matches = query.query((uuid, email)).ok()?;
+  let id = matches.next().ok()??.get::<_, i64>(0).ok()?;
+  if matches.next().ok()?.is_some() { return None; }
+  Some(id)
+}
+
 pub(super) fn project_for_current_reader(conn: &Connection, entity_type: &str, entity_key: &str, saved_name: &str,
   documents: &[SavedSource]) -> rusqlite::Result<TimelineData> {
-  let session = super::people_service::BackendSession::load_current(conn).ok();
-  let mailboxes = session.as_ref().and_then(|session| {
-    reader_mailboxes(conn, session.owner.id, &session.owner.email).ok()
+  let home = dirs::home_dir();
+  let profile = home.as_deref().and_then(read_reader_profile);
+  let owner = profile.as_ref().and_then(|p| resolve_reader(conn, &p.uuid, &p.email));
+  let mailboxes = profile.as_ref().zip(owner).and_then(|(p, owner)| {
+    reader_mailboxes(conn, owner, &p.email).ok()
   }).unwrap_or_default();
   let mut result = project_sources(conn, entity_type, entity_key, saved_name, documents, &mailboxes)?;
-  if session.as_ref().is_some_and(|session| session.current(conn).is_err()) {
+  if profile.as_ref().zip(owner).is_some_and(|(p, owner)| {
+    home.as_deref().and_then(read_reader_profile).as_ref() != Some(p)
+      || resolve_reader(conn, &p.uuid, &p.email) != Some(owner)
+  }) {
     for source in &mut result.sources { source.reader_sender_name = None; }
   }
   Ok(result)
@@ -263,6 +317,18 @@ mod tests {
     let result = project_sources(&conn, "person", "other@example.test", "", &[source("email", "1")], &accounts).unwrap();
     assert!(result.sources[0].reader_sender_name.is_none());
   }
+  #[test]
+  fn reader_identity_requires_a_unique_current_uuid_and_email() {
+    let conn = db();
+    conn.execute_batch("CREATE TABLE users(id INTEGER, uuid TEXT, email TEXT);
+      INSERT INTO users VALUES (7,'owner','  MARK@example.test  '),(8,'other','other@example.test');").unwrap();
+    assert_eq!(resolve_reader(&conn, "owner", "mark@example.test"), Some(7));
+    assert_eq!(resolve_reader(&conn, "other", "mark@example.test"), None);
+    assert_eq!(resolve_reader(&conn, "owner", "other@example.test"), None);
+    conn.execute("INSERT INTO users VALUES (9,'owner','mark@example.test')", []).unwrap();
+    assert_eq!(resolve_reader(&conn, "owner", "mark@example.test"), None);
+  }
+
   #[test]
   fn errors_are_not_empty_success_and_no_sources_means_no_unscoped_query() {
     let conn = Connection::open_in_memory().unwrap();
