@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { CONTACT_CARD_LIMIT, findContactPhoto, normalizePhotoEmail, readContactPhoto, writeContactPhoto } from 'src/utils/contactPhoto'
 import { getProfileRevision, PROFILE_CHANGED_EVENT } from 'src/utils/profileScope'
 
