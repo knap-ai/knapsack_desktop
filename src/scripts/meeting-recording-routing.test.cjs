@@ -47,7 +47,7 @@ test('record action is immediate and meeting chats stay attached to meetings', (
   assert.match(sidebar, /meeting-chat-indicator/)
   assert.match(notes, /meetingChatRequest\?\.threadId === thread\.id/)
   assert.match(notes, /agentName: 'Scout'/)
-  assert.match(panel, /<ClawdChat \{\.\.\.chatProps\} foregroundActive=\{!minimized\} onBusyChange=\{onBusyChange\} \/>/)
+  assert.match(panel, /<ClawdChat \{\.\.\.chatProps\} belowHeader=\{review\} foregroundActive=\{!minimized\} onBusyChange=\{onBusyChange\} \/>/)
   assert.match(notes, /hasStoredMeetingChat/)
   assert.match(notes, /Continue meeting chat/)
 })
