@@ -196,9 +196,11 @@ export function useNotesEditReview(options:Options) {
     const batch=spellingProposal(visible.base,JSON.parse(visible.spellings),undefined,offset)
     persist({...visible,proposal:{edits:batch.edits,ambiguities:batch.ambiguities,notes:batch.notes},spellingBatch:batchReview(batch)})
   }
-  const review=<section aria-label="Proposed notes edit" aria-live="polite">
+  const awaitingRetry = Boolean(visible && !visible.proposal && !visible.receipt && !visible.spellings)
+  const review = (visible || busy || error) ? <section className="meeting-notes-edit-review" aria-label="Proposed notes edit" aria-live="polite">
+    <h2>{busy ? 'Notes edit in progress' : awaitingRetry ? 'Unfinished notes edit' : 'Notes edit review'}</h2>
     {busy && <p>Preparing or saving notes revision…</p>}{error && <p role="alert">{error}</p>}
-    {visible && <><p>{visible.request}</p>{visible.proposal && <>
+    {visible && <><p className="meeting-notes-edit-review__request">{visible.request}</p>{visible.proposal && <>
       <p>Review changes to this meeting’s saved notes. Transcript stays unchanged.</p>
       {visible.spellingBatch && <>
         <p>Showing occurrences {visible.spellingBatch.offset+1}–{visible.spellingBatch.offset+visible.spellingBatch.candidates.length} of {visible.spellingBatch.total} editable matches. {visible.spellingBatch.selected.length} selected in this batch; {visible.spellingBatch.remaining} remaining after applying this selection.</p>
@@ -214,14 +216,14 @@ export function useNotesEditReview(options:Options) {
       <small>Source revision: {visible.revision.slice(0,12)}</small><br/>
       <button disabled={busy||!visible.proposal.edits.length||!!visible.proposal.ambiguities.length} onClick={()=>save()}>Apply to saved notes</button>
     </>}
-    {!visible.proposal && !visible.receipt && !visible.spellings && <button disabled={busy} onClick={()=>request(visible.request)}>Retry proposal</button>}
+    {awaitingRetry && !busy && <button type="button" onClick={()=>request(visible.request)}>Retry proposal</button>}
     {!visible.proposal && !!visible.remaining && visible.spellings && <>
       <p>{visible.remaining} editable matches remain. Review a fresh batch before applying more.</p>
       <button disabled={busy} onClick={()=>prepareSpellings(JSON.parse(live.current.spellings?.() || '[]'))}>Review next spelling batch</button>
     </>}
     {visible.receipt && <button disabled={busy} onClick={()=>save(true)}>Undo notes edit</button>}
     <button disabled={busy} onClick={()=>{generation.current++;persist(undefined)}}>Dismiss</button></>}
-  </section>
+  </section> : null
   const inlineUndo = visible?.request === inlineRequest && !!visible.receipt
   return {request,review,prepareSpellings,applyInline,inlineUndo, inlineBusy:busy,
     inlineError: visible?.request === inlineRequest ? error : '', undoInline: () => { if (inlineUndo) void save(true) } }
