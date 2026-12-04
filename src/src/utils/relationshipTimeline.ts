@@ -19,14 +19,33 @@ export function workspaceDisplayName(
   return workspace.entityType === 'person' ? 'Unnamed contact' : 'Untitled project'
 }
 
+type SavedEvidence = { document: WorkspaceDocument; evidence: RelationshipSource }
+type StoryBeat = { summary: string; source: SavedEvidence }
+
+/** Convert only an exact source sender's opening subject; leave quotes,
+ * ambiguous grammar and other references alone. Stored summaries never change. */
+function readerPerspective(summary: string, source: RelationshipSource): string {
+  const name = source.readerSenderName
+  if (!source.available || source.kind !== 'email' || !name ||
+      !summary.startsWith(name + ' ')) return summary
+
+  const predicate = summary.slice(name.length + 1)
+  const verb = predicate.match(/^(is|was|has|requests|asks|writes|proposes|follows up|sent|asked|requested|wrote|proposed|followed up|shared|confirmed|replied|offered|suggested)\b/)
+  if (!verb) return summary
+  const readerForm = { is: 'are', was: 'were', has: 'have', requests: 'request',
+    asks: 'ask', writes: 'write', proposes: 'propose', 'follows up': 'follow up' } as Record<string, string>
+  return 'You ' + (readerForm[verb[0]] ?? verb[0]) + predicate.slice(verb[0].length)
+}
+
 export interface RelationshipMilestone {
   id: string
   title: string
-  summary: string | null
+  beats: StoryBeat[]
+  lastDate: number | null
   date: number | null
   dateKind: RelationshipSource['dateKind']
   significance: 'major' | 'notable' | 'touchpoint'
-  sources: { document: WorkspaceDocument; evidence: RelationshipSource }[]
+  sources: SavedEvidence[]
 }
 
 /** Suggested visual weight, never a claim that a proposed deal actually closed. */
@@ -86,7 +105,8 @@ export function buildRelationshipTimeline(
       groups.set(key, {
         id: key,
         title: title.replace(/^(?:(?:re|fw|fwd):\s*)+/i, ''),
-        summary: doc.summary,
+        beats: [],
+        lastDate: date,
         date,
         dateKind: source.dateKind,
         significance: rank,
@@ -94,19 +114,24 @@ export function buildRelationshipTimeline(
       })
   }
   for (const item of groups.values()) {
-    // Prioritize exact saved notes over descriptions on repeated calendar items.
-    // Keep separate full source statements rather than inventing transitions.
-    const ranked = [...item.sources].sort((a, b) =>
-      Number(b.evidence.kind === 'meeting') - Number(a.evidence.kind === 'meeting') ||
-      (b.evidence.occurredAt ?? 0) - (a.evidence.occurredAt ?? 0))
-    const excerpts: string[] = []
-    for (const { document } of ranked) {
-      const summary = document.summary?.trim()
-      if (summary && !excerpts.includes(summary) && excerpts.join('\n').length + summary.length <= 1000)
-        excerpts.push(summary)
-      if (excerpts.length === 3) break
+    item.sources.sort((a, b) => (a.evidence.occurredAt ?? Infinity) -
+      (b.evidence.occurredAt ?? Infinity) || a.evidence.documentId - b.evidence.documentId)
+    // Use the earliest available subject for the chapter even if Documents
+    // lists the workspace's saved records in reverse order.
+    item.title = item.sources[0].document.documentName.trim().replace(/^(?:(?:re|fw|fwd):\s*)+/i, '') || item.title
+    item.lastDate = item.sources[item.sources.length - 1].evidence.occurredAt ?? item.date
+    const seenSummaries = new Set<string>()
+    const beats: StoryBeat[] = []
+    for (const source of item.sources) {
+      const original = source.document.summary?.trim()
+      if (!original || seenSummaries.has(original)) continue
+      seenSummaries.add(original)
+      const summary = readerPerspective(original, source.evidence)
+      beats.push({ summary, source })
     }
-    item.summary = excerpts.join('\n') || null
+    // Show the opening and the two most recent distinct updates. Keep every
+    // original accessible; don't imply omitted or unsaved replies never happened.
+    item.beats = beats.length > 3 ? [beats[0], ...beats.slice(-2)] : beats
   }
   return [...groups.values()].sort(
     (a, b) => (a.date ?? Infinity) - (b.date ?? Infinity) || a.id.localeCompare(b.id),
