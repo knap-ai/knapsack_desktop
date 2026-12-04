@@ -1832,6 +1832,21 @@ html, body {
 .meeting-spelling-review[open] .meeting-spelling-review__toggle { background: #f0edeb; color: #333; }
 .meeting-spelling-review__toggle:focus-visible,
 .notetaker-note__brief-drawer-refresh:focus-visible { outline: 2px solid #6474ac; outline-offset: 2px; }
+.meeting-spelling-match {
+  padding-inline: 2px;
+  border-radius: 3px;
+  background: #f8f0db;
+  text-decoration-color: #90743c;
+}
+.meeting-spelling-match:hover { background: #f2e3bd; }
+.meeting-spelling-match:focus-visible { outline: 2px solid #8a7034; outline-offset: 2px; }
+.meeting-spelling-correction {
+  margin-block: 8px;
+  padding: 8px 10px;
+  border: 1px solid #eee0b9;
+  border-radius: 8px;
+  background: #fff8e7;
+}
 .meeting-spelling-review__popover {
   position: absolute;
   inset-inline-end: 4px;
