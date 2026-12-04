@@ -2007,6 +2007,7 @@ function ChannelAllowlistSection({ channel, isConnected }: { channel: string; is
 }
 
 interface ClawdChatProps {
+  belowHeader?: React.ReactNode
   onNotesEditRequest?: (text: string) => Promise<boolean>
   /** Whether this mounted chat may process requests and app events. */
   active?: boolean
@@ -2059,7 +2060,7 @@ interface ClawdChatProps {
   }>
 }
 
-export default function ClawdChat({ onNotesEditRequest, active = true, foregroundActive, showActivityPanel: externalActivityPanel, onToggleActivity, onCloseActivity, userEmail, userName, onBusyChange, onInferenceReadyChange, onProviderPanelOpenChange, onAssistantMessage, onOpenBrowser, nativeEmailConnected = false, nativeConnections = {}, openProviderPanel, initialInput, initialInputKey, submitRequest, onSubmitRequestAccepted, setupTask, contextPrefix, compact = false, title = 'Knapsack Chat', chatId = 'main', sessionId = 'ui', browserProfile = 'openclaw', scheduledAgentId, agentName, agentPersonality, agentSuggestedPrompts, agentTeamMembers }: ClawdChatProps = {}) {
+export default function ClawdChat({ belowHeader, onNotesEditRequest, active = true, foregroundActive, showActivityPanel: externalActivityPanel, onToggleActivity, onCloseActivity, userEmail, userName, onBusyChange, onInferenceReadyChange, onProviderPanelOpenChange, onAssistantMessage, onOpenBrowser, nativeEmailConnected = false, nativeConnections = {}, openProviderPanel, initialInput, initialInputKey, submitRequest, onSubmitRequestAccepted, setupTask, contextPrefix, compact = false, title = 'Knapsack Chat', chatId = 'main', sessionId = 'ui', browserProfile = 'openclaw', scheduledAgentId, agentName, agentPersonality, agentSuggestedPrompts, agentTeamMembers }: ClawdChatProps = {}) {
   const ownsForeground = active && (foregroundActive ?? true)
   const chatMountedRef = useRef(true)
   const activeRef = useRef(active)
@@ -6761,6 +6762,8 @@ ${actualText}`
           )}
         </div>
       </div>
+
+      {belowHeader}
 
       {showToneSelector && (
         <div className="ClawdToneSelector">
