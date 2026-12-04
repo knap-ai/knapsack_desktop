@@ -1143,6 +1143,34 @@ html, body {
 }
 .notetaker-note__chat-overlay > :not(.ClawdChatRoot) { flex-shrink: 0; }
 
+/* Notes revisions sit under the Scout header, separate from chat history. */
+.meeting-notes-edit-review {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: min(40%, 240px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 8px 12px 0;
+  padding: 8px 12px;
+  background: rgba(120, 113, 108, 0.08);
+  border: 1px solid rgba(120, 113, 108, 0.24);
+  border-radius: 10px;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+.meeting-notes-edit-review h2 { margin: 0 0 4px; font-size: inherit; font-weight: 650; }
+.meeting-notes-edit-review p { margin: 0 0 6px; }
+.meeting-notes-edit-review__request { white-space: pre-wrap; }
+.meeting-notes-edit-review button {
+  padding: 3px 9px;
+  margin: 2px 8px 2px 0;
+  border: 1px solid rgba(120, 113, 108, 0.45);
+  border-radius: 6px;
+  font: inherit;
+}
+.meeting-notes-edit-review button:hover:not(:disabled) { background: rgba(120, 113, 108, 0.13); }
+.meeting-notes-edit-review button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+
 @keyframes meeting-chat-reveal {
   from { transform: translateY(18px); opacity: 0; }
   to { transform: translateY(0); opacity: 1; }
