@@ -262,13 +262,24 @@ test('a failed ad-hoc capture retries its own note and waits for native confirma
   assert.doesNotMatch(welcome, />\s*\+ Quick note/)
 })
 
-test('meeting actions wrap by available space rather than forcing a second row', () => {
+test('meeting title spans the header and controls wrap on the metadata row', () => {
   const styles = source('main.css')
   const notes = source('components/organisms/MeetingNotesMode/index.tsx')
-  assert.match(styles, /\.notetaker-note__heading-layout\s*\{[^}]*display: flex;[^}]*flex-wrap: wrap;/)
-  assert.match(styles, /\.notetaker-note__heading-layout > :first-child\s*\{\s*flex: 1 1 230px;/)
+  assert.match(styles, /\.notetaker-note__heading-layout > div\s*\{\s*width: 100%;/)
+  assert.match(styles, /\.notetaker-note__meta\s*\{[^}]*display: flex;[^}]*align-items: center;[^}]*flex-wrap: wrap;/)
   assert.match(styles, /\.notetaker-note__record-controls\s*\{[^}]*max-width: 100%;[^}]*flex-wrap: wrap;/)
-  assert.equal(notes.match(/className="notetaker-note__record-controls"/g)?.length, 2, 'loading and editor use the responsive row')
+  const metadataRows = notes.split('className="notetaker-note__meta"').slice(1)
+  assert.equal(metadataRows.length, 2)
+  for (const row of metadataRows) {
+    assert.match(row.slice(0, row.indexOf('</RecordControlPanel>') === -1 ? row.indexOf('isSynthesizing={isSynthesizing()}') + 36 : row.indexOf('</RecordControlPanel>')), /className="notetaker-note__record-controls"/)
+  }
+})
+
+test('brief actions share a row and catch-up submits only the visible question', () => {
+  const notes = source('components/organisms/MeetingNotesMode/index.tsx')
+  assert.match(notes, /brief-drawer-actions[\s\S]*?brief-drawer-refresh[\s\S]*?Refresh brief[\s\S]*?brief-drawer-miss/)
+  assert.match(notes, /setMeetingChatSubmitRequest\(\{ id: Date\.now\(\), text: 'What did I miss\?' \}\)/)
+  assert.doesNotMatch(notes, /What did I miss\? First state|What did I miss\? Summarize only/)
 })
 
 test('the recording status replaces the sidebar record action in both layouts, not the app header', () => {
@@ -289,5 +300,13 @@ test('external indicator is vertical in both the web view and native window', ()
   const pill = source('components/molecules/RecordingIndicator/index.tsx')
   const native = source('../src-tauri/src/main.rs')
   assert.match(pill, /flexDirection: 'column'/)
+  assert.match(pill, /width: 25, height: 25, flexShrink: 0, objectFit: 'contain'/)
   assert.match(native, /"recording-indicator",[\s\S]*?\.inner_size\(64\.0, 112\.0\)/)
+})
+
+test('the mic meter belongs to the active-recording status', () => {
+  const notes = source('components/organisms/MeetingNotesMode/index.tsx')
+  assert.equal(notes.match(/aria-label="Live microphone signal"/g)?.length, 1)
+  assert.match(notes, /recordingStatusBadge = isMeetingRecording[\s\S]*?meta-item--recording[\s\S]*?recording-meter[\s\S]*?Live microphone signal/)
+  assert.equal(notes.match(/\{recordingStatusBadge\}/g)?.length, 2)
 })
