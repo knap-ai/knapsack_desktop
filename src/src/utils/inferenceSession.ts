@@ -8,6 +8,31 @@ export function isInferenceQuestion(text: string) {
     || question === 'what model is this'
 }
 
+export function isWebCapabilityQuestion(text: string): boolean {
+  const question = text.trim().toLowerCase().replace(/[?!.]+$/, '')
+  return /^(?:do you have (?:internet|web) access|can you (?:access the internet|browse the web|search the web|go online)|are you (?:connected to the internet|able to browse the web))$/.test(question)
+}
+
+export function webCapabilityDescription(
+  mode: 'local-only' | 'zero-retention' | 'normal',
+  browserReady?: boolean,
+): string {
+  const inference = mode === 'local-only'
+    ? 'On-device mode keeps AI inference local and blocks cloud fallback.'
+    : mode === 'zero-retention'
+      ? 'ZDR applies to the configured AI inference route.'
+      : 'Privacy Off allows the configured model to use cloud inference.'
+  const browser = browserReady === undefined ? 'I haven’t checked the browser’s status.'
+    : browserReady ? 'Knapsack’s browser reports that it’s ready.' : 'Knapsack’s browser isn’t reporting ready right now.'
+  return inference + ' Web access is separate and depends on available tools and privacy rules. ' +
+    browser + ' No web request was made to answer this.'
+}
+
+export function isGatewayContextOverflowReply(reply: string): boolean {
+  // This is the harness diagnostic envelope, not an answer that merely mentions context limits.
+  return /^(?:context overflow\s*:|prompt (?:is )?too large for (?:the|this) model\b)/i.test(reply.trim())
+}
+
 export function configuredInferenceDescription(
   mode: 'local-only' | 'zero-retention' | 'normal',
   provider: string,

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { ReactNode } from 'react'
 import { useEffect, useReducer, useRef, useState } from 'react'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -11,9 +12,11 @@ import {
 import { handleHomeEscape } from 'src/components/templates/Home/homeEscape'
 
 vi.mock('src/components/organisms/ClawdChat', () => ({
-  default: ({ foregroundActive, onBusyChange }: { foregroundActive: boolean; onBusyChange: (busy: boolean) => void }) => {
+  default: ({ belowHeader, foregroundActive, onBusyChange }: { belowHeader?: ReactNode; foregroundActive: boolean; onBusyChange: (busy: boolean) => void }) => {
     const [result, setResult] = useState('No result yet')
     return <div data-testid="mounted-clawd-chat" data-foreground-active={String(foregroundActive)}>
+      <h1>Scout · Meeting chat</h1>
+      {belowHeader}
       <span>{result}</span>
       <button onClick={() => onBusyChange(true)}>Ask delayed question</button>
       <button onClick={() => { setResult('Completed while minimized'); onBusyChange(false) }}>Complete question</button>
@@ -26,7 +29,7 @@ import MeetingChatPanel from './MeetingChatPanel'
 
 const noop = () => {}
 
-const Harness = () => {
+const Harness = ({ review }: { review?: ReactNode } = {}) => {
   const [lifecycle, dispatch] = useReducer(meetingChatLifecycleReducer, {
     ...initialMeetingChatLifecycle,
     mounted: true,
@@ -34,6 +37,7 @@ const Harness = () => {
   return <>
     <button onClick={() => dispatch({ type: 'minimize' })}>Repeat minimize</button>
     {lifecycle.mounted && <MeetingChatPanel
+      review={review}
       height={460}
       minimized={lifecycle.minimized}
       resizing={false}
@@ -95,6 +99,14 @@ const EscapeProtectedHarness = () => {
 afterEach(cleanup)
 
 describe('mounted meeting chat behavior', () => {
+  it('keeps the notes review below the Scout header and above chat messages', () => {
+    render(<Harness review={<section aria-label="Proposed notes edit">Unfinished notes edit</section>} />)
+    const chat = screen.getByTestId('mounted-clawd-chat')
+    expect(Array.from(chat.children).slice(0, 3).map(node => node.textContent)).toEqual([
+      'Scout · Meeting chat', 'Unfinished notes edit', 'No result yet',
+    ])
+  })
+
   it('finishes a pending question while minimized and restores the same result', () => {
     render(<Harness />)
     const mountedChat = screen.getByTestId('mounted-clawd-chat')

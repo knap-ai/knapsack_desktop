@@ -592,7 +592,7 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
       .join(', ') || 'Unknown'
     const lines = [
       'You are answering from the inline meeting chat. Use this meeting’s notes first for what happened; the brief is preparation, not evidence of outcomes.',
-      'For catch-up requests like “What did I miss?”, summarize only what this meeting’s transcript and notes establish. Separate discussion, decisions, and action items; if the meeting has no usable transcript or notes yet, say so without substituting other sources.',
+      'For catch-up requests like “What did I miss?”, summarize only what this meeting’s transcript and notes establish. Either source is enough. Check the local meeting tools if the embedded snapshot is empty or incomplete. If neither source has usable content, briefly say there is nothing to recap yet. Do not substitute the meeting brief, calendar, or other sources for what happened.',
       `Meeting thread id: ${thread.id}`,
       meetingChatNotesSection(notesMarkdown),
       meetingChatBriefSection(briefPrepContent),
@@ -613,11 +613,7 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
       `- Recording status: ${recordingHandlers.isRecording(thread.id) ? 'currently recording' : 'not recording'}`,
       '',
       'Transcript:',
-      meetingTranscriptContext || (recordingHandlers.isRecording(thread.id)
-        ? 'No live transcript text is available yet. Say so clearly for transcript-dependent questions; do not substitute unrelated background context.'
-        : thread.savedTranscript
-          ? 'Transcript is being loaded or unavailable.'
-          : 'No transcript is available. Say so clearly for transcript-dependent questions; do not invent what happened.'),
+      meetingTranscriptContext || 'No transcript text is in this snapshot. This does not establish whether saved transcript text exists.',
     ]
     return lines.filter(line => line !== '').join('\n')
   }, [briefPrepContent, meeting, meetingTranscriptContext, notesMarkdown, recordingHandlers, thread.id, thread.savedTranscript, thread.subtitle, userEmail, userEmailSet, userName])
@@ -1538,6 +1534,19 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
     }
   }, [notesSynthesisActive, synthTimedOut])
 
+  const recordingStatusBadge = isMeetingRecording && (
+    <span className="notetaker-note__meta-item notetaker-note__meta-item--recording">
+      <span className="notetaker-note__recording-dot" aria-hidden="true" />
+      Recording
+      {!recordingHandlers.isPaused && (
+        <span className="notetaker-note__recording-meter" title="If you're speaking and the meter stays low, check Settings → Audio">
+          <span>Mic</span>
+          <meter min={0} max={1} value={Math.min(1, Math.sqrt(microphoneLevel))} aria-label="Live microphone signal" />
+        </span>
+      )}
+    </span>
+  )
+
   if (!editor || isInitialLoading) {
     return (
       <div className="notetaker-note">
@@ -1571,6 +1580,7 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
                   </h1>
                 )}
                 <div className="notetaker-note__meta">
+                  {recordingStatusBadge}
                   {meetingDisplayDate && <span className="notetaker-note__meta-item">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                       <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
@@ -1621,24 +1631,24 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
                       )}
                     </div>
                   )}
+                  <div className="notetaker-note__record-controls">
+                    <CalendarMeetingLink meeting={meeting} recording={isMeetingRecording} />
+                    {!wasRecorded && !isEndingMeetingState && (
+                      <RecordControlPanel
+                        onClickJoin={() => handleRecordClick(true)}
+                        onClickRecord={() => handleRecordClick(false)}
+                        onClickEnd={() => requestStopRecording('Manually')}
+                        onClickPause={() => recordingHandlers.pauseRecording()}
+                        onClickResume={() => handleRecordClick(false)}
+                        isRecording={recordingHandlers.isRecording(thread.id)}
+                        isStarting={recordingHandlers.startingRecordingThreadId === thread.id}
+                        isDisabled={disableIsRecording || (recordingHandlers.isAnyRecording && !isMeetingRecording)}
+                        isSynthesizing={isSynthesizing()}
+                        isPaused={recordingHandlers.isPaused}
+                      />
+                    )}
+                  </div>
                 </div>
-              </div>
-              <div className="notetaker-note__record-controls">
-                <CalendarMeetingLink meeting={meeting} recording={isMeetingRecording} />
-                {!wasRecorded && !isEndingMeetingState && (
-                  <RecordControlPanel
-                    onClickJoin={() => handleRecordClick(true)}
-                    onClickRecord={() => handleRecordClick(false)}
-                    onClickEnd={() => requestStopRecording('Manually')}
-                    onClickPause={() => recordingHandlers.pauseRecording()}
-                    onClickResume={() => handleRecordClick(false)}
-                    isRecording={recordingHandlers.isRecording(thread.id)}
-                    isStarting={recordingHandlers.startingRecordingThreadId === thread.id}
-                    isDisabled={disableIsRecording || (recordingHandlers.isAnyRecording && !isMeetingRecording)}
-                    isSynthesizing={isSynthesizing()}
-                    isPaused={recordingHandlers.isPaused}
-                  />
-                )}
               </div>
             </div>
           </div>
@@ -1864,12 +1874,7 @@ Be direct, specific, and concise. No filler text.`
               )}
               {/* Metadata row */}
               <div className="notetaker-note__meta">
-                {recordingHandlers.isRecording(thread.id) && (
-                  <span className="notetaker-note__meta-item notetaker-note__meta-item--recording">
-                    <span className="notetaker-note__recording-dot" />
-                    Recording
-                  </span>
-                )}
+                {recordingStatusBadge}
                 {meetingDisplayDate && <span className="notetaker-note__meta-item">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
@@ -2000,24 +2005,24 @@ Be direct, specific, and concise. No filler text.`
                     )}
                   </div>
                 )}
+                <div className="notetaker-note__record-controls">
+                  <CalendarMeetingLink meeting={meeting} recording={isMeetingRecording} />
+                  {!wasRecorded && !isEndingMeetingState && (
+                    <RecordControlPanel
+                      onClickJoin={() => handleRecordClick(true)}
+                        onClickRecord={() => handleRecordClick(false)}
+                      onClickEnd={() => requestStopRecording('Manually')}
+                      onClickPause={() => recordingHandlers.pauseRecording()}
+                      onClickResume={() => handleRecordClick(false)}
+                      isRecording={recordingHandlers.isRecording(thread.id)}
+                        isStarting={recordingHandlers.startingRecordingThreadId === thread.id}
+                      isDisabled={disableIsRecording || (recordingHandlers.isAnyRecording && !isMeetingRecording)}
+                      isSynthesizing={isSynthesizing()}
+                      isPaused={recordingHandlers.isPaused}
+                    />
+                  )}
+                </div>
               </div>
-            </div>
-            <div className="notetaker-note__record-controls">
-              <CalendarMeetingLink meeting={meeting} recording={isMeetingRecording} />
-              {!wasRecorded && !isEndingMeetingState && (
-                <RecordControlPanel
-                  onClickJoin={() => handleRecordClick(true)}
-                    onClickRecord={() => handleRecordClick(false)}
-                  onClickEnd={() => requestStopRecording('Manually')}
-                  onClickPause={() => recordingHandlers.pauseRecording()}
-                  onClickResume={() => handleRecordClick(false)}
-                  isRecording={recordingHandlers.isRecording(thread.id)}
-                    isStarting={recordingHandlers.startingRecordingThreadId === thread.id}
-                  isDisabled={disableIsRecording || (recordingHandlers.isAnyRecording && !isMeetingRecording)}
-                  isSynthesizing={isSynthesizing()}
-                  isPaused={recordingHandlers.isPaused}
-                />
-              )}
             </div>
           </div>
         </div>
@@ -2087,13 +2092,6 @@ Be direct, specific, and concise. No filler text.`
           </div>
         )}
 
-        {isMeetingRecording && (
-          <div className="flex w-fit items-center gap-2 my-2 text-xs text-zinc-500"
-            title="If you're speaking and the meter stays low, check Settings → Audio">
-            <span>Mic</span>
-            <meter className="w-12" min={0} max={1} value={Math.min(1, Math.sqrt(microphoneLevel))} aria-label="Live microphone signal" />
-          </div>
-        )}
         {notesReadError && <div role="alert" className="notetaker-note__retry"><span>{notesReadError}</span><button type="button" onClick={() => void fetchNotes()}>Retry loading notes</button></div>}
         {!isMeetingRecording && (wasRecorded || transcriptAvailable) && (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
@@ -2154,7 +2152,8 @@ Be direct, specific, and concise. No filler text.`
             thread={thread}
             feedItemId={feedItemId}
             feed={feed}
-            templateLabel={`Generation template: ${templatePrompt.title}`}
+            templateLabel={templatePrompt.title}
+            spellingReview={!isEditing && <NameSpellingReview compact key={`${thread.id}:${userEmail || ''}`} editor={null} text={notesMarkdown} accountEmail={userEmail || ''} onPreview={() => { expandMeetingChat(); dispatchMeetingChatLifecycle({ type: 'open' }); void notesEdit.prepareSpellings(readCorrections(activeSpellingUser)) }} />}
             transcriptAvailable={transcriptAvailable}
             hasActionItems={hasActionItems()}
             onOpenTemplatesClick={handleOpenTemplates}
@@ -2213,10 +2212,6 @@ Be direct, specific, and concise. No filler text.`
                 </svg>
               </button>
               <div className="notetaker-note__brief-drawer-title-wrap">
-                <button type="button" disabled={isBriefPrepGenerating} onClick={() => {
-                  refreshBriefRef.current = true
-                  setBriefPrepContent('');setBriefSavedAt(null);setBriefRefresh(value=>value+1)
-                }}>Refresh brief</button>
                 <span className="notetaker-note__brief-drawer-label">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
                     <path d="M12 2L15.09 8.26L22 9.27L17 14.14L18.18 21.02L12 17.77L5.82 21.02L7 14.14L2 9.27L8.91 8.26L12 2Z"/>
@@ -2230,14 +2225,16 @@ Be direct, specific, and concise. No filler text.`
                 </span>
               </div>
               <div className="notetaker-note__brief-drawer-actions">
+                <button type="button" className="notetaker-note__brief-drawer-refresh" disabled={isBriefPrepGenerating} onClick={() => {
+                  refreshBriefRef.current = true
+                  setBriefPrepContent('');setBriefSavedAt(null);setBriefRefresh(value=>value+1)
+                }}>Refresh brief</button>
                 <button
                   className="notetaker-note__brief-drawer-miss"
                   onClick={async () => {
-                    const liveTranscript = await refreshMeetingTranscriptContext()
+                    await refreshMeetingTranscriptContext()
                     setMeetingChatInitialInput('')
-                    setMeetingChatSubmitRequest({ id: Date.now(), text: liveTranscript.trim()
-                      ? 'What did I miss? Summarize only what the live transcript and current notes show happened in this meeting. Separate confirmed discussion, decisions, and action items.'
-                      : 'What did I miss? First state that no transcript text is available yet. Do not substitute email, Slack, web, or unrelated background as if it happened in this meeting.' })
+                    setMeetingChatSubmitRequest({ id: Date.now(), text: 'What did I miss?' })
                     setMeetingChatInputNonce(value => value + 1)
                     expandMeetingChat()
                     dispatchMeetingChatLifecycle({ type: 'open' })
@@ -2373,8 +2370,8 @@ Be direct, specific, and concise. No filler text.`
         ) : isEditing ? (
           <div className={`notetaker-note__editor ${recordingHandlers.isRecording(thread.id) ? 'notetaker-note__editor--recording' : ''}`}>
             {!recordingHandlers.isRecording(thread.id) && (
-              <div className="border-0 border-b-[1px] outline-none mx-3 py-1">
-                <div className="flex flex-wrap gap-1 rounded-md px-2">
+              <div className="meeting-notes-formatting border-0 border-b-[1px] outline-none mx-3 py-1">
+                <div className="flex flex-wrap items-center gap-1 rounded-md px-2">
                   <div className="flex gap-1 font-RobotoMono">
                     <MenuButton
                       onClick={() => editor.chain().focus().toggleBold().run()}
@@ -2438,17 +2435,16 @@ Be direct, specific, and concise. No filler text.`
                       </MenuButton>
                     </div>
                   </div>
+                  <NameSpellingReview compact key={`${thread.id}:${userEmail || ''}`} editor={editor} text={notesMarkdown} accountEmail={userEmail || ''} onPreview={() => { expandMeetingChat(); dispatchMeetingChatLifecycle({ type: 'open' }); void notesEdit.prepareSpellings(readCorrections(activeSpellingUser)) }} />
                 </div>
               </div>
             )}
             <div className="notetaker-note__document notetaker-note__document--editing text-left text-wrap min-h-[320px]">
-              <NameSpellingReview key={`${thread.id}:${userEmail || ''}`} editor={editor} text={notesMarkdown} accountEmail={userEmail || ''} onPreview={() => { expandMeetingChat(); dispatchMeetingChatLifecycle({ type: 'open' }); void notesEdit.prepareSpellings(readCorrections(activeSpellingUser)) }} />
               <EditorContent editor={editor} />
             </div>
           </div>
         ) : (
           <div>
-          <NameSpellingReview key={`${thread.id}:${userEmail || ''}`} editor={null} text={notesMarkdown} accountEmail={userEmail || ''} onPreview={() => { expandMeetingChat(); dispatchMeetingChatLifecycle({ type: 'open' }); void notesEdit.prepareSpellings(readCorrections(activeSpellingUser)) }} />
           <InlineSpellingNotes
             key={`${thread.id}:${userEmail || ''}`}
             accountEmail={userEmail || ''}

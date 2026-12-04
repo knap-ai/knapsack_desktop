@@ -1,3 +1,4 @@
+import ContactPhoto from 'src/components/atoms/ContactPhoto'
 import { getProfileRevision, PROFILE_CHANGED_EVENT } from 'src/utils/profileScope'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { open } from '@tauri-apps/api/dialog'
@@ -20,12 +21,13 @@ const DOC_SUMMARY_CACHE_PREFIX = 'knap.library.docsummary.'
 
 interface WorkspaceViewProps {
   workspace: Workspace
+  photoOwner?: string
   onBack: () => void
   onOpenCalendarSource?: (source: RelationshipSource) => Promise<void>
   onOpenPersonChat?: (workspace: Workspace) => void
 }
 
-function WorkspaceView({ workspace, onBack, onOpenPersonChat, onOpenCalendarSource }: WorkspaceViewProps) {
+function WorkspaceView({ workspace, photoOwner = '', onBack, onOpenPersonChat, onOpenCalendarSource }: WorkspaceViewProps) {
   const [currentWorkspace, setCurrentWorkspace] = useState<Workspace>(workspace)
   const [documents, setDocuments] = useState<WorkspaceDocument[]>(workspace.documents ?? [])
   const [view, setView] = useState<'timeline' | 'documents'>(['person', 'project'].includes(workspace.entityType || '') ? 'timeline' : 'documents')
@@ -396,11 +398,9 @@ function WorkspaceView({ workspace, onBack, onOpenPersonChat, onOpenCalendarSour
       ) : (
         <div className="mb-6">
           <div className="flex items-center gap-3">
-            <span className="relationship-profile-avatar" aria-hidden="true">
-              {currentWorkspace.entityType === 'person'
-                ? (displayName === 'Unnamed contact' ? '?' : displayName.split(/\s+/).slice(0, 2).map(part => [...part][0]).join('').toLocaleUpperCase())
-                : currentWorkspace.icon || '\uD83D\uDCC1'}
-            </span>
+            {currentWorkspace.entityType === 'person'
+              ? <ContactPhoto name={displayName} email={currentWorkspace.entityKey} owner={photoOwner} editable />
+              : <span className="relationship-profile-avatar" aria-hidden="true">{currentWorkspace.icon || '📁'}</span>}
             <div className="min-w-0 flex-1">
               <h1 className="font-semibold text-2xl">{displayName}</h1>
               {currentWorkspace.entityType === 'person' && currentWorkspace.entityKey && (

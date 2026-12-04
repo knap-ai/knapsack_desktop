@@ -530,9 +530,8 @@ export function useFeed(
       return
     }
 
-    const indexFeedItemIndex = feedContent[key].findIndex(item => item.id === index)
-
-    const feedItem = feedContent[key][indexFeedItemIndex]
+    const feedItem = feedContentRef.current[key]?.find(item => item.id === index)
+    if (!feedItem) return
     setSelectedFeedItem(feedItem)
     setSubTab(SubTabChoices.Workspace)
     try {

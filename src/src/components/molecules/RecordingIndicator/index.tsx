@@ -116,8 +116,8 @@ function RecordingIndicator() {
           display: 'flex',
           alignItems: 'center',
           flexDirection: 'column',
-          gap: 5,
-          padding: '7px 6px',
+          gap: 4,
+          padding: '6px 6px',
           borderRadius: 18,
           background: '#ffffff',
           boxShadow: '0 4px 20px rgba(0,0,0,0.12), 0 1px 4px rgba(0,0,0,0.08), 0 0 0 1px rgba(0,0,0,0.04)',
@@ -129,7 +129,7 @@ function RecordingIndicator() {
         <img
           src="/assets/images/knap-logo-medium.png"
           alt="Knapsack"
-          style={{ width: 16, height: 16, flexShrink: 0 }}
+          style={{ width: 25, height: 25, flexShrink: 0, objectFit: 'contain' }}
         />
 
         {/* Animated waveform bars */}
@@ -138,7 +138,7 @@ function RecordingIndicator() {
             display: 'flex',
             alignItems: 'center',
             gap: 2,
-            height: 20,
+            height: 14,
           }}
         >
           {[0, 150, 300, 450, 600].map((delay) => (

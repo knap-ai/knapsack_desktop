@@ -7,7 +7,7 @@ import { personChatContext } from 'src/utils/personChatContext'
 import ClawdChat from '../ClawdChat'
 import WorkspaceView from '../WorkspaceView'
 
-type Props = { workspace: Workspace; userEmail: string; userName?: string; onBack: () => void; onOpenCalendarSource?: (source: RelationshipSource) => Promise<void> }
+type Props = { workspace: Workspace; userEmail: string; userName?: string; photoOwner?: string; onBack: () => void; onOpenCalendarSource?: (source: RelationshipSource) => Promise<void> }
 /** Owned, visible person chat; opening the view never sends a prompt. */
 export default function PersonWorkspace(props: Props) {
   const scope = JSON.stringify([
@@ -18,7 +18,7 @@ export default function PersonWorkspace(props: Props) {
   return <ScopedPersonWorkspace key={scope} {...props} />
 }
 
-function ScopedPersonWorkspace({ workspace, userEmail, userName, onBack, onOpenCalendarSource }: Props) {
+function ScopedPersonWorkspace({ workspace, userEmail, userName, photoOwner, onBack, onOpenCalendarSource }: Props) {
   const [opened, setOpened] = useState(false),
     [showChat, setShowChat] = useState(false)
   const [selectedWorkspace, setSelectedWorkspace] = useState(workspace)
@@ -28,6 +28,7 @@ function ScopedPersonWorkspace({ workspace, userEmail, userName, onBack, onOpenC
       <div className={showChat ? 'hidden' : 'contents'}>
         <WorkspaceView
           workspace={workspace}
+          photoOwner={photoOwner}
           onBack={onBack}
           onOpenCalendarSource={onOpenCalendarSource}
           onOpenPersonChat={

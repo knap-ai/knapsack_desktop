@@ -14,7 +14,7 @@ interface MeetingChatPanelProps {
   onResizePointerUp: (event: ReactPointerEvent<HTMLButtonElement>) => void
   onResizeKeyDown: (event: ReactKeyboardEvent<HTMLButtonElement>) => void
   onBusyChange: (busy: boolean) => void
-  chatProps: Omit<ComponentProps<typeof ClawdChat>, 'foregroundActive' | 'onBusyChange'>
+  chatProps: Omit<ComponentProps<typeof ClawdChat>, 'foregroundActive' | 'onBusyChange' | 'belowHeader'>
 }
 
 const MeetingChatPanel = ({
@@ -59,8 +59,7 @@ const MeetingChatPanel = ({
     >
       <span aria-hidden="true">—</span>
     </button>
-    {review}
-    <ClawdChat {...chatProps} foregroundActive={!minimized} onBusyChange={onBusyChange} />
+    <ClawdChat {...chatProps} belowHeader={review} foregroundActive={!minimized} onBusyChange={onBusyChange} />
   </section>
 )
 

@@ -40,10 +40,10 @@ export default function RelationshipTimeline({
   const filtered = milestones.filter(item => !highlights || item.significance === 'major')
   const sorted = newest
     ? [...filtered.filter(item => item.date != null)]
-        .reverse()
+        .sort((a, b) => (b.lastDate ?? 0) - (a.lastDate ?? 0) || a.id.localeCompare(b.id))
         .concat(filtered.filter(item => item.date == null))
     : filtered
-  const dates = milestones.flatMap(item => (item.date ? [item.date] : []))
+  const dates = milestones.flatMap(item => item.date ? [item.date, item.lastDate ?? item.date] : [])
   const date = (value: number) =>
     new Date(value * 1000).toLocaleDateString(undefined, {
       month: 'short',
@@ -60,6 +60,65 @@ export default function RelationshipTimeline({
       manual: 'Document',
       chat_output: 'Saved conversation',
     })[kind] || 'Saved source'
+  const renderSource = ({ document, evidence: source }: {
+    document: WorkspaceDocument; evidence: RelationshipSource
+  }, number?: number) => {
+    const destination = safeTimelineDestination(source.url, document.documentType)
+    const key = `${source.kind}:${source.documentId}`
+    const label = `${sourceLabel(source.kind)}${number == null ? '' : ` ${number}`}`
+    const isCalendar =
+      source.kind === 'calendar' && source.available && Boolean(onOpenCalendar)
+    const activate = async () => {
+      if (opening) return
+      setOpening(key)
+      setSourceError(null)
+      try {
+        if (isCalendar && onOpenCalendar) await onOpenCalendar(source)
+        else if (destination) await openSource(destination.value)
+      } catch {
+        setSourceError(
+          'The saved source could not be opened. Your timeline has not changed. Try again from its source link.',
+        )
+      } finally {
+        setOpening(null)
+      }
+    }
+    const title = [document.documentName, source.account]
+      .filter(Boolean)
+      .join(' · ')
+    return destination?.kind === 'web' ? (
+      <a
+        key={key}
+        href={destination.value}
+        title={title}
+        aria-busy={opening === key}
+        onClick={event => {
+          event.preventDefault()
+          void activate()
+        }}
+      >
+        {label} ↗
+      </a>
+    ) : isCalendar || destination ? (
+      <button
+        type="button"
+        key={key}
+        title={title}
+        disabled={opening !== null}
+        onClick={() => void activate()}
+      >
+        {opening === key ? 'Opening…' : `${label} ↗`}
+      </button>
+    ) : (
+      <span
+        key={key}
+        className="relationship-story__unavailable"
+        title="The original source is unavailable; its saved metadata remains here."
+      >
+        {label} · unavailable
+      </span>
+    )
+  }
   if (loading)
     return (
       <div className="relationship-story__state" role="status">
@@ -112,7 +171,7 @@ export default function RelationshipTimeline({
         </div>
       </div>
       <p className="relationship-story__caption">
-        Related saved sources are grouped. Open a source for the original email, notes or event.
+        Read how each conversation developed, with links to the saved evidence.
       </p>
       {evidence?.truncated && (
         <p role="status">
@@ -141,79 +200,46 @@ export default function RelationshipTimeline({
               <article className="relationship-story__card">
                 <div className="relationship-story__date">
                   {item.date ? (
-                    <time dateTime={new Date(item.date * 1000).toISOString()}>
-                      {item.dateKind === 'added' ? 'Added · ' : ''}
-                      {date(item.date)}
-                    </time>
+                    <>
+                      <time dateTime={new Date(item.date * 1000).toISOString()}>
+                        {item.dateKind === 'added' ? 'Added · ' : ''}
+                        {date(item.date)}
+                      </time>
+                      {item.lastDate && date(item.lastDate) !== date(item.date) ? (
+                        <> – <time dateTime={new Date(item.lastDate * 1000).toISOString()}>{date(item.lastDate)}</time></>
+                      ) : null}
+                    </>
                   ) : (
                     'Date unavailable'
                   )}
-                  {item.date && item.date * 1000 > Date.now() ? <span>Upcoming</span> : item.significance === 'major' && <span>Milestone</span>}
+                  {item.date && item.date * 1000 > Date.now() ? <span>Upcoming</span> : item.significance === 'major' && <span>Highlight</span>}
                 </div>
                 <h3>{item.title}</h3>
-                {item.summary && <p className="relationship-story__summary">{item.summary}</p>}
-                <div
-                  className="relationship-story__sources"
-                  aria-label={`Sources for ${item.title}`}
-                >
-                  {item.sources.map(({ document, evidence: source }, index) => {
-                    const destination = safeTimelineDestination(source.url, document.documentType)
-                    const key = `${source.kind}:${source.documentId}`
-                    const label = `${sourceLabel(source.kind)}${item.sources.length > 1 ? ` ${index + 1}` : ''}`
-                    const isCalendar =
-                      source.kind === 'calendar' && source.available && Boolean(onOpenCalendar)
-                    const activate = async () => {
-                      if (opening) return
-                      setOpening(key)
-                      setSourceError(null)
-                      try {
-                        if (isCalendar && onOpenCalendar) await onOpenCalendar(source)
-                        else if (destination) await openSource(destination.value)
-                      } catch {
-                        setSourceError(
-                          'The saved source could not be opened. Your timeline has not changed. Try again from its source link.',
-                        )
-                      } finally {
-                        setOpening(null)
-                      }
-                    }
-                    const title = [document.documentName, source.account]
-                      .filter(Boolean)
-                      .join(' · ')
-                    return destination?.kind === 'web' ? (
-                      <a
-                        key={key}
-                        href={destination.value}
-                        title={title}
-                        aria-busy={opening === key}
-                        onClick={event => {
-                          event.preventDefault()
-                          void activate()
-                        }}
-                      >
-                        {label} ↗
-                      </a>
-                    ) : isCalendar || destination ? (
-                      <button
-                        type="button"
-                        key={key}
-                        title={title}
-                        disabled={opening !== null}
-                        onClick={() => void activate()}
-                      >
-                        {opening === key ? 'Opening…' : `${label} ↗`}
-                      </button>
-                    ) : (
-                      <span
-                        key={key}
-                        className="relationship-story__unavailable"
-                        title="The original source is unavailable; its saved metadata remains here."
-                      >
-                        {label} · unavailable
-                      </span>
-                    )
-                  })}
-                </div>
+                {item.beats.length ? (
+                  <ol className="relationship-story__beats" aria-label="Saved progression">
+                    {item.beats.map(({ summary, source }) => (
+                      <li key={source.evidence.documentId}>
+                        {item.sources.length > 1 && source.evidence.occurredAt && (
+                          <time dateTime={new Date(source.evidence.occurredAt * 1000).toISOString()}>
+                            {date(source.evidence.occurredAt)}
+                          </time>
+                        )}
+                        <p className="relationship-story__summary">{summary}</p>
+                        <div className="relationship-story__sources">
+                          {renderSource(source)}
+                        </div>
+                      </li>
+                    ))}
+                  </ol>
+                ) : null}
+                {item.sources.some(source => !item.beats.some(beat => beat.source === source)) && (
+                  <div className="relationship-story__sources" aria-label={
+                    item.beats.length ? 'Other saved sources' : 'Saved sources'
+                  }>
+                    {item.sources.map((source, index) => item.beats.some(beat => beat.source === source)
+                      ? null : renderSource(source, item.sources.length > 1 ? index + 1 : undefined))}
+                  </div>
+                )}
               </article>
             </li>
           ))}

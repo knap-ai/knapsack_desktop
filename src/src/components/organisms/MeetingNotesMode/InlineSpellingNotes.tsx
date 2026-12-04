@@ -93,7 +93,7 @@ export default function InlineSpellingNotes({
   }
   return <>
     <MarkdownDisplay {...props} spellingNames={candidates} onSpellingClick={candidates.length ? open : undefined} />
-    {selected && enabled && <form aria-label="Correct name spelling" className="flex flex-wrap items-center gap-2 py-2 text-sm" onSubmit={e => { e.preventDefault(); void apply() }} onKeyDown={e => { if (e.key === 'Escape' && !saving) setSelected(null) }}>
+    {selected && enabled && <form aria-label="Correct name spelling" className="meeting-spelling-correction flex flex-wrap items-center gap-2 text-sm" onSubmit={e => { e.preventDefault(); void apply() }} onKeyDown={e => { if (e.key === 'Escape' && !saving) setSelected(null) }}>
       <label>Correct spelling <input autoFocus className="rounded border px-2 py-1" value={replacement} maxLength={80} onChange={e => setReplacement(e.target.value)} /></label>
       <label><input type="checkbox" checked={all} onChange={e => setAll(e.target.checked)} /> All exact matches</label>
       <label title="Uses account-scoped spelling memory in future notes on this device"><input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)} /> Remember spelling</label>

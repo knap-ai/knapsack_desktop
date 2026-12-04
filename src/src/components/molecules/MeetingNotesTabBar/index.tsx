@@ -12,6 +12,7 @@ interface MeetingNotesTabBarProps {
   feed: IFeed,
   transcriptAvailable?: boolean
   templateLabel: string
+  spellingReview?: React.ReactNode
   hasActionItems: boolean
   onOpenTemplatesClick: (thread: IThread) => Promise<void>
   canChangeTemplate: boolean
@@ -29,6 +30,7 @@ const MeetingNotesTabBar: React.FC<MeetingNotesTabBarProps> = ({
   thread,
   transcriptAvailable = !!thread.savedTranscript,
   templateLabel,
+  spellingReview,
   hasActionItems,
   onOpenTemplatesClick,
   onViewTranscriptClick,
@@ -46,7 +48,9 @@ const MeetingNotesTabBar: React.FC<MeetingNotesTabBarProps> = ({
     <div className="meeting-notes-actions meeting-notes-actions--fixed-edit">
       <div className="meeting-notes-actions__secondary">
       <Button
-        label={templateLabel}
+        label="Template"
+        title={`Template: ${templateLabel}`}
+        aria-label={`Change notes template (current: ${templateLabel})`}
         variant={ButtonVariant.regular}
         size={ButtonSize.medium}
         icon={<img className="mr-1.5" src="/assets/images/icons/MeetingTemplates.svg" />}
@@ -96,6 +100,7 @@ const MeetingNotesTabBar: React.FC<MeetingNotesTabBarProps> = ({
       )}
       <CopyButton onClick={onCopyClick} showCopyStatus={!copyOpensShare} />
       {onShareClick && <button type="button" className="text-xxs uppercase font-semibold font-InterTight tracking-[0.08em] text-ks-warm-grey-800 hover:underline" onClick={onShareClick}>Share to Slack…</button>}
+      {spellingReview}
       </div>
       <div className="meeting-notes-actions__edit">
         <EditDisplayToggleButton isEditing={isEditing} onClick={onEditClick} />
