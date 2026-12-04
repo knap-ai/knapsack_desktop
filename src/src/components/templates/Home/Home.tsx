@@ -1,3 +1,4 @@
+import { contactPhotoOwner } from 'src/utils/contactPhoto'
 import { useScheduledMeetingBriefs } from 'src/hooks/useScheduledMeetingBriefs'
 import { useMailSenders } from 'src/hooks/useMailSenders'
 import { ACCOUNT_CONTINUITY_ENABLED } from 'src/utils/releaseCapabilities'
@@ -195,6 +196,7 @@ function Home({
   // means an agent can act on the authenticated tab the user is looking at
   // instead of silently switching to an empty agent-specific profile.
   const activeBrowserProfile = 'openclaw'
+  const libraryPhotoOwner = contactPhotoOwner(auth.profile?.uuid, auth.profile?.email)
   const userEmail = useMemo(() => auth.profile?.email ?? '', [auth.profile])
   const ownedSelectedWorkspace = selectedWorkspaceOwner === userEmail.trim().toLowerCase() ? selectedWorkspace : null
   const libraryScope = JSON.stringify([userEmail.trim().toLowerCase(), ownedSelectedWorkspace?.uuid])
@@ -1308,13 +1310,14 @@ Stay within your role: ${mountedChatAgent.personality}. Your chat history is pri
                     <PersonWorkspace
                       key={`${userEmail.trim().toLowerCase()}:${ownedSelectedWorkspace.uuid}`}
                       workspace={ownedSelectedWorkspace}
+                      photoOwner={libraryPhotoOwner}
                       onOpenCalendarSource={openTimelineCalendar}
                       userEmail={userEmail}
                       userName={userName}
                       onBack={() => setSelectedWorkspace(null)}
                     />
                   ) : (
-                    <WorkspacesList onWorkspaceOpen={ws => selectLibraryWorkspace(ws)} />
+                    <WorkspacesList photoOwner={libraryPhotoOwner} onWorkspaceOpen={ws => selectLibraryWorkspace(ws)} />
                   )}
                 </div>
               )}
