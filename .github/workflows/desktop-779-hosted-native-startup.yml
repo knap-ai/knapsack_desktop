@@ -49,8 +49,14 @@ jobs:
           name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")"
           case "$name" in ''|*[!A-Za-z0-9._-]*) exit 78;; esac
           test -x "$app/Contents/MacOS/$name"
-          if ! codesign --verify --deep --strict "$app" >/dev/null 2>&1; then
-            echo 'CANDIDATE_SIGNATURE_INTEGRITY_FAILED'
+          if ! verify_output="$(codesign --verify --deep --strict "$app" 2>&1)"; then
+            if ! codesign -d "$app" >/dev/null 2>&1; then
+              echo 'CANDIDATE_UNSIGNED'
+            elif grep -qiE 'sealed resource|invalid signature|modified' <<< "$verify_output"; then
+              echo 'CANDIDATE_BROKEN_SEAL'
+            else
+              echo 'CANDIDATE_OTHER_STRICT_SIGNATURE_FAILURE'
+            fi
             exit 78
           fi
           if codesign -dv --verbose=4 "$app" 2>&1 | grep -q '^Authority=Developer ID Application:'; then
