@@ -49,7 +49,9 @@ jobs:
           name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")"
           case "$name" in ''|*[!A-Za-z0-9._-]*) exit 78;; esac
           test -x "$app/Contents/MacOS/$name"
-          if ! verify_output="$(codesign --verify --deep --strict "$app" 2>&1)"; then
+          if ! verify_output="$(codesign --verify --deep --strict --verbose=4 "$app" 2>&1)"; then
+            # Path is the only runner-specific data in these verification messages.
+            printf '%s\n' "${verify_output//"$app"/<app>}" | grep -vE '^(--|<app>: valid on disk|<app>: satisfies its)' || true
             if ! codesign -d "$app" >/dev/null 2>&1; then
               echo 'CANDIDATE_UNSIGNED'
             elif grep -qiE 'sealed resource|invalid signature|modified' <<< "$verify_output"; then
