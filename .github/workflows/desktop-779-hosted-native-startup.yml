@@ -1,0 +1,86 @@
+name: Desktop 779 hosted native startup
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/desktop-779-hosted-native-startup.yml'
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  exact-candidate-startup:
+    if: github.repository == 'knap-ai/knapsack_desktop' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/desktop-779-hosted-native-startup-only'
+    runs-on: macos-latest
+    timeout-minutes: 12
+    steps:
+      - name: Download the exact candidate built for Desktop PR 779
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: macos-pr-qa-app
+          path: ${{ runner.temp }}/knap-candidate-779
+          run-id: 47417878017
+          github-token: ${{ github.token }}
+      - name: Verify and start the unmodified candidate in a clean hosted user session
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          ulimit -c 0
+          work="$(mktemp -d "$RUNNER_TEMP/knap-native-779.XXXXXX")"
+          pid=''
+          cleanup() {
+            if [ -n "$pid" ]; then
+              kill "$pid" 2>/dev/null || true
+              wait "$pid" 2>/dev/null || true
+            fi
+            rm -rf -- "$work"
+          }
+          trap cleanup EXIT
+          mkdir -p "$work/Applications" "$work/Home" "$work/Temp"
+          archive="$RUNNER_TEMP/knap-candidate-779/Knapsack-pr-qa.app.tar.gz"
+          test -f "$archive"
+          tar -tzf "$archive" | awk '$0 !~ /^Knapsack[.]app(\/|$)/ || $0 ~ /(^|\/)\.\.($|\/)/ { bad=1 } END { exit bad+0 }'
+          tar -xzf "$archive" -C "$work/Applications"
+          app="$work/Applications/Knapsack.app"
+          plist="$app/Contents/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" = ai.knap.knapsack
+          name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")"
+          case "$name" in ''|*[!A-Za-z0-9._-]*) exit 78;; esac
+          test -x "$app/Contents/MacOS/$name"
+          if ! codesign --verify --deep --strict "$app" >/dev/null 2>&1; then
+            echo 'CANDIDATE_SIGNATURE_INTEGRITY_FAILED'
+            exit 78
+          fi
+          if codesign -dv --verbose=4 "$app" 2>&1 | grep -q '^Authority=Developer ID Application:'; then
+            spctl --assess --type open --context context:primary-signature "$app" >/dev/null 2>&1
+            echo 'CANDIDATE_DEVELOPER_ID_AND_GATEKEEPER_OK'
+          else
+            echo 'CANDIDATE_SIGNED_BUNDLE_INTEGRITY_OK_NO_DEVELOPER_ID_ASSERTION'
+          fi
+          if lsof -nP -iTCP:8897 -sTCP:LISTEN -t >/dev/null; then
+            echo 'CANDIDATE_PORT_ALREADY_IN_USE'
+            exit 78
+          fi
+          # No checkout, Apple signing credentials, personal state, or updater changes.
+          /usr/bin/env -i HOME="$work/Home" TMPDIR="$work/Temp/" \
+            USER="$(id -un)" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+            "$app/Contents/MacOS/$name" > "$work/startup.log" 2>&1 &
+          pid=$!
+          for i in {1..60}; do
+            if ! kill -0 "$pid" 2>/dev/null; then
+              status=0
+              wait "$pid" || status=$?
+              pid=''
+              echo "CANDIDATE_NATIVE_EXIT_BEFORE_READY_$status"
+              exit 78
+            fi
+            if lsof -a -nP -p "$pid" -iTCP:8897 -sTCP:LISTEN -t >/dev/null; then
+              echo 'CANDIDATE_779_NATIVE_STARTUP_VERIFIED'
+              exit 0
+            fi
+            sleep 1
+          done
+          echo 'CANDIDATE_NATIVE_READY_TIMEOUT'
+          exit 78
