@@ -3,6 +3,7 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+  collections::HashSet,
   io::Read,
   path::{Component, Path},
 };
@@ -86,6 +87,150 @@ fn read(home: &Path, name: &str) -> Result<Option<(String, String)>, ProtocolErr
     stamp,
   )))
 }
+// A manual recording may never create an automation run. Its finalized local
+// capture journal can prove ownership, but an unowned or mixed legacy base cannot.
+#[derive(Deserialize)]
+struct CaptureProjection {
+  owner: String,
+  target: String,
+  base: String,
+  projected: String,
+  pending_desired: Option<String>,
+  captures: Vec<String>,
+}
+#[derive(Deserialize)]
+struct CaptureReceipt {
+  owner: String,
+  thread_id: u64,
+  input: String,
+  target: String,
+  base: String,
+  stopped: bool,
+}
+fn proof_file(path: &Path, limit: u64) -> Result<Vec<u8>, ProtocolError> {
+  let meta = std::fs::symlink_metadata(path).map_err(|_| ProtocolError::Owner)?;
+  if !meta.is_file() || meta.len() > limit {
+    return Err(ProtocolError::Owner);
+  }
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::MetadataExt;
+    if meta.nlink() != 1 {
+      return Err(ProtocolError::Owner);
+    }
+  }
+  let mut bytes = Vec::new();
+  std::fs::File::open(path)
+    .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
+    .map_err(|_| ProtocolError::Owner)?;
+  if bytes.len() as u64 != meta.len() {
+    return Err(ProtocolError::Owner);
+  }
+  Ok(bytes)
+}
+fn recording_proof(
+  home: &Path,
+  conn: &Connection,
+  id: u64,
+  email: &str,
+) -> Result<String, ProtocolError> {
+  // The legacy capture journal binds an email (not a UUID). Accept it only
+  // when this email has exactly one local user and the profile check above
+  // already matched that user by both UUID and email.
+  let unique_user: bool = conn
+    .query_row(
+      "SELECT count(*)=1 FROM users WHERE lower(trim(email))=?1",
+      [email],
+      |row| row.get(0),
+    )
+    .map_err(|_| ProtocolError::Owner)?;
+  if !unique_user {
+    return Err(ProtocolError::Owner);
+  }
+  let mut rows = conn
+    .prepare("SELECT filename FROM transcripts WHERE thread_id=?1 LIMIT 2")
+    .map_err(|_| ProtocolError::Owner)?;
+  let names = rows
+    .query_map([id], |r| r.get::<_, String>(0))
+    .map_err(|_| ProtocolError::Owner)?
+    .collect::<Result<Vec<_>, _>>()
+    .map_err(|_| ProtocolError::Owner)?;
+  let [target] = names.as_slice() else {
+    return Err(ProtocolError::Owner);
+  };
+  // The native recorder generates UUID basenames for a fresh transcript.
+  if uuid::Uuid::parse_str(target)
+    .map(|v| v.to_string())
+    .ok()
+    .as_ref()
+    != Some(target)
+  {
+    return Err(ProtocolError::Owner);
+  }
+  let unique_target: bool = conn
+    .query_row(
+      "SELECT count(*)=1 FROM transcripts WHERE filename=?1 COLLATE NOCASE",
+      [target],
+      |row| row.get(0),
+    )
+    .map_err(|_| ProtocolError::Owner)?;
+  if !unique_target {
+    return Err(ProtocolError::Owner);
+  }
+  let root = home.join(".knapsack");
+  let queue = root.join("transcription-queue-v1");
+  let transcripts = root.join("transcripts");
+  for path in [home, &root, &queue, &transcripts] {
+    no_link(path).map_err(|_| ProtocolError::Owner)?;
+  }
+  const JOURNAL_LIMIT: u64 = 8 * LIMIT;
+  let bytes = proof_file(&queue.join(format!("{id}_projection.json")), JOURNAL_LIMIT)?;
+  let proof: CaptureProjection =
+    serde_json::from_slice(&bytes).map_err(|_| ProtocolError::Owner)?;
+  if !proof.owner.eq_ignore_ascii_case(email)
+    || proof.target != *target
+    || !proof.base.trim().is_empty()
+    || proof.pending_desired.is_some()
+    || proof.projected.trim().is_empty()
+    || proof.captures.is_empty()
+    || proof.captures.len() > 32
+    || proof_file(&transcripts.join(target), LIMIT)? != proof.projected.as_bytes()
+  {
+    return Err(ProtocolError::Owner);
+  }
+  let mut seen = HashSet::new();
+  let prefix = format!("{id}_input_");
+  let mut stamp = Sha256::new();
+  let mut remaining = 2 * JOURNAL_LIMIT - bytes.len() as u64;
+  stamp.update(hash(bytes));
+  for name in &proof.captures {
+    let capture = name.strip_prefix(&prefix).ok_or(ProtocolError::Owner)?;
+    if uuid::Uuid::parse_str(capture)
+      .map(|v| v.to_string())
+      .ok()
+      .as_deref()
+      != Some(capture)
+      || !seen.insert(name)
+    {
+      return Err(ProtocolError::Owner);
+    }
+    let bytes = proof_file(&queue.join(format!("{name}.json")), JOURNAL_LIMIT.min(remaining))?;
+    remaining -= bytes.len() as u64;
+    let receipt: CaptureReceipt =
+      serde_json::from_slice(&bytes).map_err(|_| ProtocolError::Owner)?;
+    if receipt.owner != proof.owner
+      || receipt.thread_id != id
+      || receipt.target != *target
+      || receipt.input != *name
+      || !receipt.stopped
+      || (seen.len() == 1 && !receipt.base.trim().is_empty())
+    {
+      return Err(ProtocolError::Owner);
+    }
+    stamp.update(hash(bytes));
+  }
+  Ok(format!("{:x}", stamp.finalize()))
+}
 fn owner(home: &Path, conn: &Connection, id: u64) -> Result<(Scope, String), ProtocolError> {
   let path = home.join(".knapsack/profile.dat");
   for p in [home.to_path_buf(), home.join(".knapsack"), path.clone()] {
@@ -136,24 +281,33 @@ fn owner(home: &Path, conn: &Connection, id: u64) -> Result<(Scope, String), Pro
     .map_err(|_| ProtocolError::Owner)?
     .collect::<Result<Vec<_>, _>>()
     .map_err(|_| ProtocolError::Owner)?;
-  if owners != users {
-    return Err(ProtocolError::Owner);
-  }
   let valid:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1 AND thread_type='MEETING NOTES') AND NOT EXISTS(SELECT 1 FROM messages WHERE thread_id=?1 AND user_id IS NOT NULL AND user_id<>?2)",params![id,users[0]],|r|r.get(0)).map_err(|_|ProtocolError::Owner)?;
   if !valid {
     return Err(ProtocolError::Owner);
   }
+  let recording = if owners == users {
+    String::new()
+  } else if owners.is_empty() {
+    recording_proof(home, conn, id, &email)?
+  } else {
+    // A positive but conflicting automation owner always wins over a fallback.
+    return Err(ProtocolError::Owner);
+  };
   Ok((
     Scope {
       thread_id: id,
       owner_uuid: uuid,
       owner_email: email,
     },
-    hash(format!(
-      "{}:{:?}",
-      hash(bytes),
-      metadata.modified().map_err(|_| ProtocolError::Owner)?
-    )),
+    {
+      let modified = metadata.modified().map_err(|_| ProtocolError::Owner)?;
+      let profile = format!("{}:{modified:?}", hash(bytes));
+      if recording.is_empty() {
+        hash(profile)
+      } else {
+        hash(format!("{profile}:capture:{recording}"))
+      }
+    },
   ))
 }
 pub fn scope_at(home: &Path, conn: &Connection, id: u64) -> Result<Scope, ProtocolError> {
