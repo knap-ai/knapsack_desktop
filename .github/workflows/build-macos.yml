@@ -207,19 +207,42 @@ jobs:
             src/src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
           if-no-files-found: warn
 
-      - name: Archive signed app for isolated pull-request QA
-        if: github.event_name == 'pull_request'
+      # This artifact keeps the production bundle ID for build parity.
+      # It is safe only in a disposable hosted runner, not on an installed user's Mac.
+      - name: Seal and verify the hosted-only Mac QA archive
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         shell: bash
         run: |
           set -euo pipefail
-          APP_DIR=src/src-tauri/target/universal-apple-darwin/release/bundle/macos
-          test -d "$APP_DIR/Knapsack.app"
-          tar -czf "$RUNNER_TEMP/Knapsack-pr-qa.app.tar.gz" -C "$APP_DIR" Knapsack.app
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/knap-hosted-qa.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          source_app=src/src-tauri/target/universal-apple-darwin/release/bundle/macos/Knapsack.app
+          test -d "$source_app"
+          app="$work/Knapsack.app"
+          ditto "$source_app" "$app"
+          if ! verify="$(codesign --verify --deep --strict "$app" 2>&1)"; then
+            # Never replace a broken existing signature. An ad hoc seal is QA-only.
+            if [ -e "$app/Contents/_CodeSignature" ] ||
+               ! grep -qxF "$app: code object is not signed at all" <<< "$verify"; then
+              printf '%s\n' "$verify" >&2
+              exit 1
+            fi
+            codesign --force --sign - --timestamp=none "$app"
+            echo 'Applied an ad hoc QA seal, not Developer ID signing.'
+          fi
+          archive="$RUNNER_TEMP/Knapsack-hosted-QA-only.app.tar.gz"
+          tar -czf "$archive" -C "$work" Knapsack.app
+          mkdir "$work/extracted"
+          tar -xzf "$archive" -C "$work/extracted"
+          codesign --verify --deep --strict "$work/extracted/Knapsack.app"
+          echo 'Verified the extracted hosted-only QA archive.'
 
-      - name: Upload signed app for isolated pull-request QA
-        if: github.event_name == 'pull_request'
+      - name: Upload verified hosted-only QA archive (not an installer)
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/upload-artifact@v6
         with:
-          name: macos-pr-qa-app
-          path: ${{ runner.temp }}/Knapsack-pr-qa.app.tar.gz
+          name: macos-hosted-qa-only
+          path: ${{ runner.temp }}/Knapsack-hosted-QA-only.app.tar.gz
           if-no-files-found: error
+          retention-days: 7
