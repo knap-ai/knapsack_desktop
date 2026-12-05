@@ -1,3 +1,4 @@
+import ContactPhoto from 'src/components/atoms/ContactPhoto'
 import { workspaceDisplayName } from 'src/utils/relationshipTimeline'
 import { useEffect, useMemo, useState } from 'react'
 import {
@@ -25,10 +26,11 @@ interface CardSummary {
 }
 
 interface WorkspacesListProps {
+  photoOwner?: string
   onWorkspaceOpen: (workspace: Workspace) => void
 }
 
-function WorkspacesList({ onWorkspaceOpen }: WorkspacesListProps) {
+function WorkspacesList({ onWorkspaceOpen, photoOwner = '' }: WorkspacesListProps) {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([])
   const [loading, setLoading] = useState(true)
   const [showCreateModal, setShowCreateModal] = useState(false)
@@ -368,7 +370,9 @@ function WorkspacesList({ onWorkspaceOpen }: WorkspacesListProps) {
       >
         <div className="flex flex-col gap-1">
           <div className="flex items-center gap-2">
-            <span className="text-lg">{workspace.icon || '\uD83D\uDCC1'}</span>
+            {workspace.entityType === 'person'
+              ? <ContactPhoto name={workspaceDisplayName(workspace)} email={workspace.entityKey} owner={photoOwner} size={28} />
+              : <span className="text-lg">{workspace.icon || '\uD83D\uDCC1'}</span>}
             <span className="font-semibold text-lg truncate">{workspaceDisplayName(workspace)}</span>
             {opts.auto && (
               <span title="Auto-curated by Knapsack" className="text-xs">✨</span>

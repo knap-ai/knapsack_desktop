@@ -10,7 +10,24 @@ function fixture(){let callback:LLMParams|undefined;const saved=vi.fn();const qu
 afterEach(()=>cleanup())
 beforeEach(()=>{localStorage.clear();vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,json:async()=>({success:true,data:{thread_id:42,exists:true,notes:before,revision:'base'}})})))})
 describe('meeting notes edit lifecycle',()=>{
- it('persists proposal drafts without saving or changing editor',async()=>{const f=fixture();const h=renderHook(()=>useNotesEditReview(f.opts));let work:Promise<boolean>;act(()=>{work=h.result.current.request('You swapped me and Frida')});await waitFor(()=>expect(localStorage.getItem('meeting-notes-edit:synthetic:42')).toContain('base'));await act(async()=>{f.finish();await work!});expect(f.saved).not.toHaveBeenCalled();expect(fetch).toHaveBeenCalledTimes(1);h.unmount();const restored=renderHook(()=>useNotesEditReview(f.opts));expect(restored.result.current.review.props.children).toBeTruthy();expect(JSON.parse(localStorage.getItem('meeting-notes-edit:synthetic:42')!).proposal.notes).toBe(after)})
+ it('shows a scoped unfinished draft with retry and dismiss, and no blank card when dismissed',async()=>{
+  const f=fixture()
+  localStorage.setItem('meeting-notes-edit:synthetic:42',JSON.stringify({
+   accountScope:'synthetic',threadId:42,request:'Edit notes: Gustavo works for Betterware',
+   base:before,revision:'base',editor:before,context:f.opts.context,
+  }))
+  function Harness(){return useNotesEditReview(f.opts).review}
+  render(<Harness />)
+  expect(screen.getByRole('heading',{name:'Unfinished notes edit'})).toBeTruthy()
+  expect(screen.getByRole('button',{name:'Retry proposal'})).toBeTruthy()
+  expect(fetch).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button',{name:'Dismiss'}))
+  expect(screen.queryByRole('region',{name:'Proposed notes edit'})).toBeNull()
+  expect(localStorage.getItem('meeting-notes-edit:synthetic:42')).toBeNull()
+  expect(f.saved).not.toHaveBeenCalled()
+ })
+
+ it('persists proposal drafts without saving or changing editor',async()=>{const f=fixture();const h=renderHook(()=>useNotesEditReview(f.opts));let work:Promise<boolean>;act(()=>{work=h.result.current.request('You swapped me and Frida')});await waitFor(()=>expect(localStorage.getItem('meeting-notes-edit:synthetic:42')).toContain('base'));await act(async()=>{f.finish();await work!});expect(f.saved).not.toHaveBeenCalled();expect(fetch).toHaveBeenCalledTimes(1);h.unmount();const restored=renderHook(()=>useNotesEditReview(f.opts));expect(restored.result.current.review?.props.children).toBeTruthy();expect(JSON.parse(localStorage.getItem('meeting-notes-edit:synthetic:42')!).proposal.notes).toBe(after)})
  it('drops out-of-order proposal callbacks after switching meetings',async()=>{const f=fixture();const h=renderHook(p=>useNotesEditReview(p),{initialProps:f.opts});let work:Promise<boolean>;act(()=>{work=h.result.current.request('You swapped me and Frida')});await waitFor(()=>expect(localStorage.getItem('meeting-notes-edit:synthetic:42')).toContain('base'));h.rerender({...f.opts,threadId:43,notes:'other'});await act(async()=>{f.finish();await work!});expect(localStorage.getItem('meeting-notes-edit:synthetic:43')).toBeNull();expect(f.saved).not.toHaveBeenCalled()})
  it('leaves Q&A on the existing chat path and blocks unfinished meetings',async()=>{const f=fixture();const h=renderHook(()=>useNotesEditReview({...f.opts,completed:false}));expect(await h.result.current.request('Who owns pricing?')).toBe(false);await act(async()=>{expect(await h.result.current.request('You swapped me and Frida')).toBe(true)});expect(fetch).not.toHaveBeenCalled()})
 })

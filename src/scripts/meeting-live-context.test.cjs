@@ -11,12 +11,20 @@ test("meeting chat reads the active transcript before answering catch-up questio
   const audio = read("src-tauri/src/audio/audio.rs");
   const server = read("src-tauri/src/server/actix.rs");
 
-  assert.match(meeting, /await refreshMeetingTranscriptContext\(\)/);
-  assert.match(
-    meeting,
-    /Summarize only what the live transcript and current notes show/,
+  const refresh = meeting.slice(
+    meeting.indexOf("const refreshMeetingTranscriptContext = useCallback"),
+    meeting.indexOf("const openMeetingChat = async"),
   );
-  assert.match(meeting, /do not substitute unrelated background context/i);
+  const catchup = meeting.slice(
+    meeting.indexOf('className="notetaker-note__brief-drawer-miss"'),
+    meeting.indexOf('className="notetaker-note__brief-drawer-dismiss"'),
+  );
+  assert.match(refresh, /isRecording\(thread\.id\)[\s\S]*?getLiveTranscript\(thread\.id\)/);
+  assert.match(refresh, /if \(thread\.savedTranscript\)[\s\S]*?getSavedTranscript\(thread\.id\.toString\(\)\)/);
+  assert.match(catchup, /await refreshMeetingTranscriptContext\(\)[\s\S]*?text: 'What did I miss\?'/);
+  assert.doesNotMatch(catchup, /What did I miss\? First state|What did I miss\? Summarize/);
+  assert.match(meeting, /summarize only what this meeting’s transcript and notes establish/);
+  assert.match(meeting, /Do not substitute the meeting brief, calendar, or other sources for what happened/);
   assert.match(audio, /live_transcript\/\{thread_id\}/);
   assert.match(server, /get_live_transcript/);
 });

@@ -27,6 +27,12 @@ fn remove_broken_symlinks_recursive(dir: &Path) {
 }
 
 fn main() {
+  if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+    println!("cargo:rerun-if-changed=native/contact_photo.m");
+    println!("cargo:rustc-link-lib=framework=Contacts");
+    println!("cargo:rustc-link-lib=framework=Foundation");
+    cc::Build::new().file("native/contact_photo.m").flag("-fobjc-arc").compile("knap_contact_photo");
+  }
   println!("cargo:rustc-check-cfg=cfg(knapsack_synthetic_qa)");
   println!("cargo:rerun-if-env-changed=KNAPSACK_QA_BUILD_BUNDLE_ID");
   if std::env::var("KNAPSACK_QA_BUILD_BUNDLE_ID").is_ok_and(|id| !id.is_empty()) {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 
 import { getCalendarEvents } from 'src/utils/data_fetch'
 import KNAnalytics from 'src/utils/KNAnalytics'
+import { calendarVideoLinkFromText, verifiedCalendarVideoUrl } from 'src/utils/meetingUtils'
 
 export interface Meeting {
   meeting_platform: string
@@ -41,47 +42,21 @@ export interface CalendarEvents {
 }
 
 export const serializeCalendarEventToMeeting = (event: CalendarEvents): Meeting => {
-  const participants: { name: string; email: string }[] = JSON.parse(event.attendees_json).map(
-    (attendee: { name: string; email: string }) => ({
-      name: attendee.name,
-      email: attendee.email,
-    }),
-  )
-
-  const teamsRegex = /https:\/\/(?:teams\.microsoft\.com|teams\.live\.com)[^<>"\s\\]*/gi
-  const zoomRegex = /https:\/\/(?:[a-z0-9-]+\.)?zoom\.(?:us|com)[^<>"\s\\]*/gi
-
-  let teamsUrl = ''
-  let zoomUrl = ''
-  let meetingPlatform = event.google_meet_url ? 'google_meet' : 'unknown'
-
-  if (event.location) {
-    const teamsLocationMatches = event.location.match(teamsRegex)
-    if (teamsLocationMatches && teamsLocationMatches.length > 0) {
-      teamsUrl = teamsLocationMatches[0].replace(/[<>"\\]+$/, '')
-      meetingPlatform = 'teams'
-    }
-
-    const zoomLocationMatches = event.location.match(zoomRegex)
-    if (zoomLocationMatches && zoomLocationMatches.length > 0) {
-      zoomUrl = zoomLocationMatches[0].replace(/[<>"\\]+$/, '')
-      meetingPlatform = 'zoom'
-    }
+  let participants: Meeting['participants'] = []
+  try {
+    const parsed: unknown = JSON.parse(event.attendees_json)
+    if (Array.isArray(parsed)) participants = parsed.flatMap(attendee =>
+      attendee && typeof attendee.email === 'string'
+        ? [{ name: typeof attendee.name === 'string' ? attendee.name : '', email: attendee.email }]
+        : [],
+    )
+  } catch {
+    // A malformed or stale attendee cache must not hide an otherwise valid event.
   }
 
-  if (!teamsUrl && !zoomUrl && event.description) {
-    const teamsDescMatches = event.description.match(teamsRegex)
-    if (teamsDescMatches && teamsDescMatches.length > 0) {
-      teamsUrl = teamsDescMatches[0].replace(/[<>"\\]+$/, '')
-      meetingPlatform = 'teams'
-    }
-
-    const zoomDescMatches = event.description.match(zoomRegex)
-    if (zoomDescMatches && zoomDescMatches.length > 0) {
-      zoomUrl = zoomDescMatches[0].replace(/[<>"\\]+$/, '')
-      meetingPlatform = 'zoom'
-    }
-  }
+  const conference = verifiedCalendarVideoUrl(event.google_meet_url)
+  const fallback = conference ? undefined : calendarVideoLinkFromText(event.location) ?? calendarVideoLinkFromText(event.description)
+  const meetingPlatform = conference ? 'google_meet' : fallback?.platform ?? 'unknown'
 
   const meeting: Meeting = {
     id: event.id.toString(),
@@ -91,9 +66,9 @@ export const serializeCalendarEventToMeeting = (event: CalendarEvents): Meeting 
     end: event.end,
     location: event.location,
     participants,
-    google_meet_url: event.google_meet_url,
-    teams_url: teamsUrl,
-    zoom_url: zoomUrl,
+    google_meet_url: conference ?? (fallback?.platform === 'google_meet' ? fallback.url : ''),
+    teams_url: fallback?.platform === 'teams' ? fallback.url : '',
+    zoom_url: fallback?.platform === 'zoom' ? fallback.url : '',
     meeting_platform: meetingPlatform,
     hasEnded: false,
     event_id: event.event_id,

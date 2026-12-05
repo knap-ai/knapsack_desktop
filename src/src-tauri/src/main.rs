@@ -39,6 +39,7 @@ mod privileged_worker;
 mod pty;
 #[cfg(knapsack_synthetic_qa)]
 mod qa_dom_probes;
+mod contact_photo;
 mod qa_launch;
 mod qa_api;
 mod search;
@@ -2198,6 +2199,7 @@ async fn run_app() {
       Ok(())
     })
     .invoke_handler(tauri::generate_handler![
+      contact_photo::read_mac_contact_photo,
       notes_transcript::read_saved_notes_transcript,
       api::recovered_copy_commands::desktop_recovered_prepare,
       api::recovered_copy_commands::desktop_recovered_list,

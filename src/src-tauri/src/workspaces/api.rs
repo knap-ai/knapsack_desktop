@@ -104,7 +104,7 @@ pub async fn get_workspace_timeline(path: web::Path<String>) -> impl Responder {
       document_id: id, kind: doc.source_type.clone(), source_id: doc.source_id.clone(),
       path: doc.document_path.clone(), added_at: doc.created_at,
     })).collect::<Vec<_>>();
-    Ok(super::timeline::project_sources(&crate::db::db::get_db_conn(),
+    Ok(super::timeline::project_for_current_reader(&crate::db::db::get_db_conn(),
       workspace.entity_type.as_deref().unwrap_or(""), workspace.entity_key.as_deref().unwrap_or(""), &workspace.name, &sources)?)
   })();
   match result {

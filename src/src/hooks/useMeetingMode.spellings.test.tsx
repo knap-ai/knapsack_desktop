@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from '@testing-library/react'
+import type { Meeting } from 'src/hooks/dataSources/useCalendar'
 import { NameCorrection, writeCorrections } from 'src/utils/nameCorrections'
 import { beforeEach, expect, it, vi } from 'vitest'
 
@@ -96,5 +97,32 @@ it('does not reuse another user’s memory or invent a missing first name', asyn
     writeCorrections('synthetic-user', [])
     await result!
   })
+  h.unmount()
+})
+
+it('uses structured calendar spellings without rewriting the source or trusting email domains alone', async () => {
+  const queue = vi.fn()
+  const h = renderHook(() => useMeetingSynthesis(null, queue, vi.fn(), template))
+  const meeting: Meeting = {
+    id: '44', event_id: 'synthetic-calendar', calendar_account_email: 'me@example.invalid',
+    meeting_platform: 'unknown', teams_url: '', zoom_url: '', google_meet_url: '',
+    description: '', start: 100, end: 200, location: '', hasEnded: true,
+    title: 'Partner sync: ExampleCo',
+    participants: [{ name: 'John', email: 'speaker@exampleco.invalid' }],
+    getReadableFormat: () => { throw new Error('Unstructured calendar text should not be used') },
+  }
+  let result: Promise<void>
+  act(() => { result = h.result.current.synthesizeContent(44, '', meeting).catch(() => {}) })
+  await waitFor(() => expect(queue).toHaveBeenCalledOnce())
+  const request = queue.mock.calls[0][0]
+  expect(request.prompt).toContain('"title":"Partner sync: ExampleCo"')
+  expect(request.prompt).toContain('"name":"John","email":"speaker@exampleco.invalid"')
+  expect(request.prompt).toContain('prefer the spelling in the meeting title')
+  expect(request.prompt).toContain('cannot establish a company name, employer, or role on its own')
+  expect(request.prompt).toContain('Confirmed user corrections take precedence')
+  expect(request.additionalDocuments[0].content).toContain('Knapsak met Jhon')
+  expect(request.additionalDocuments[0].content).not.toContain('exampleco.invalid')
+  await act(async () => { writeCorrections('synthetic-user', []); await result! })
+  expect(fetch).not.toHaveBeenCalled()
   h.unmount()
 })

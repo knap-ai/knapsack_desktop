@@ -158,6 +158,7 @@ export interface RelationshipSource {
   dateKind: 'occurred' | 'added' | 'unknown'
   url: string | null
   account: string | null
+  readerSenderName?: string | null
   available: boolean
 }
 

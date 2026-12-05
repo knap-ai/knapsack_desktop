@@ -96,3 +96,18 @@ it('retains a before-selection while the user edits, then remembers the two capt
     source: 'explicit',
   })
 })
+
+
+it('uses a labeled toolbar icon without showing the spelling panel by default', () => {
+  const { container } = render(<NameSpellingReview compact editor={null} text="Met Knapsak." onPreview={vi.fn()} />)
+  const summary = screen.getByLabelText('Review name spellings')
+  expect(summary.tagName).toBe('SUMMARY')
+  expect(summary.getAttribute('title')).toBe('Review name spellings')
+  const details = container.querySelector('details')!
+  expect(details.open).toBe(false)
+  fireEvent.click(summary)
+  expect(details.open).toBe(true)
+  fireEvent.keyDown(summary, { key: 'Escape' })
+  expect(details.open).toBe(false)
+  expect(document.activeElement).toBe(summary)
+})
