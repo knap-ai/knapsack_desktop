@@ -23,6 +23,7 @@ export const ANTHROPIC_MODELS: AnthropicModelOption[] = [
   { id: 'claude-opus-4-7', name: 'Claude Opus 4.7', description: 'Earlier Opus release, still excellent for complex tasks', vision: true },
   { id: 'claude-opus-4-6', name: 'Claude Opus 4.6', description: 'Earlier Opus release, still excellent for complex tasks', vision: true },
   { id: 'claude-opus-4-5', name: 'Claude Opus 4.5', description: 'Earlier Opus release, still excellent for complex tasks', vision: true },
+  { id: 'claude-opus-4', name: 'Claude Opus 4', description: 'Earlier Opus release, still excellent for complex tasks', vision: true },
   { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', description: 'Best balance of speed and intelligence for most everyday work', vision: true },
   { id: 'claude-sonnet-5', name: 'Claude Sonnet 5', description: 'Earlier Sonnet release, strong for balanced coding and reasoning', vision: true },
   { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', description: 'Earlier Sonnet release, strong for balanced coding and reasoning', vision: true },
