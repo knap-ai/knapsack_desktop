@@ -37,23 +37,29 @@ export class NotesGeneration {
   constructor(readonly threadId: number, private readonly sourceCurrent?: () => boolean) {
     generations.get(threadId)?.cancel(new Error('Note generation replaced by a newer attempt.'))
     generations.set(threadId, this)
-    this.deadline(NOTES_PREPARATION_DEADLINE_MS, 'Reading the meeting took too long.')
+    this.deadline(NOTES_PREPARATION_DEADLINE_MS, () => 'Reading the meeting timed out. Your transcript is saved. Retry notes.')
   }
-  private deadline(ms: number, message: string) {
+  private deadline(ms: number, message: () => string) {
     clearTimeout(this.timer)
-    this.timer = setTimeout(() => this.cancel(new Error(`${message} Your transcript is saved. Retry notes.`)), ms)
+    this.timer = setTimeout(() => this.cancel(new Error(message())), ms)
   }
   enterQueue() {
     this.check()
     if (this.phase !== 'preparing') return
     this.phase = 'queued'
-    this.deadline(NOTES_GENERATION_DEADLINE_MS, 'Notes waited too long for the AI queue.')
+    this.deadline(NOTES_GENERATION_DEADLINE_MS, () => 'Waiting for the AI queue timed out. Your transcript is saved. Retry notes.')
   }
   startWriting() {
     this.check()
     if (this.phase !== 'queued') return
     this.phase = 'writing'
-    this.deadline(NOTES_GENERATION_DEADLINE_MS, 'Writing notes took too long.')
+    this.deadline(NOTES_GENERATION_DEADLINE_MS, () => this.phase === 'saving'
+      ? 'Saving notes timed out before Knapsack could confirm the save. Reopen the meeting to check before retrying.'
+      : 'Writing notes timed out. Your transcript is saved. Retry notes.')
+  }
+  startSaving() {
+    this.check()
+    if (this.phase === 'writing') this.phase = 'saving'
   }
   current() { return generations.get(this.threadId) === this && !this.signal.aborted }
   check() {

@@ -29,7 +29,7 @@ describe('meeting notes scheduling', () => {
       vi.advanceTimersByTime(179999)
       expect(job.signal.aborted).toBe(false)
       vi.advanceTimersByTime(1)
-      expect(job.signal.reason.message).toContain('Writing notes took too long.')
+      expect(job.signal.reason.message).toContain('Writing notes timed out.')
     } finally { job.finish() }
   })
 
@@ -39,8 +39,20 @@ describe('meeting notes scheduling', () => {
     try {
       job.enterQueue()
       vi.advanceTimersByTime(180000)
-      expect(job.signal.reason.message).toContain('Notes waited too long for the AI queue.')
-      expect(() => job.startWriting()).toThrow('Notes waited too long')
+      expect(job.signal.reason.message).toContain('Waiting for the AI queue timed out.')
+      expect(() => job.startWriting()).toThrow('Waiting for the AI queue timed out')
+    } finally { job.finish() }
+  })
+  it('does not extend the writing budget or claim loss when a save is unconfirmed', () => {
+    vi.useFakeTimers()
+    const job = new NotesGeneration(903)
+    try {
+      job.enterQueue()
+      job.startWriting()
+      vi.advanceTimersByTime(179999)
+      job.startSaving()
+      vi.advanceTimersByTime(1)
+      expect(job.signal.reason.message).toContain('Saving notes timed out before Knapsack could confirm the save')
     } finally { job.finish() }
   })
 })

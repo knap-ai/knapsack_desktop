@@ -294,6 +294,7 @@ Use explicit transcript evidence to identify speakers. The roster alone does not
                     setRetryPreview({threadId,markdown:normalizedResponse,identity:displayIdentity,profileRevision:frameProfileRevision,bindingRevision:frameBindingRevision})
                     setIsLLMLoading(false);setSynthesisPhase('idle');resolve();return response
                   }
+                  generation.startSaving()
                   setStreamingMarkdown(normalizedResponse);setSynthesisPhase('saving')
                   await saveNotes(threadId, normalizedResponse, generation)
                   generation.check()
