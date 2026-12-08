@@ -8,3 +8,5 @@ The floating recording pill and in-meeting Notes both offer a still snapshot whi
 2. Select only a portion of the synthetic slide. Reopen Notes, choose the timestamp and inspect the preview. Confirm only the selected region is shown. Quit and reopen the app; check the preview survives. Remove it and verify that it is gone after reopening.
 3. Start another meeting and press Esc in the picker. Confirm no attachment. Try rapid double-clicks, stopping before releasing the selection, and switching profiles while the picker is open. None should save to an unintended meeting or profile.
 4. Confirm Notes still saves normally with or without a snapshot, that the native pill is not clipped, and that local-only, ZDR and cloud settings all keep snapshots local.
+
+5. Take snapshots in two synthetic meetings. Use Delete Recording on the first and verify its PNG is gone on disk; check that the neighboring meeting’s PNG still opens. The linked Rust regression also forces a DB error after staging and checks that the original image is restored.

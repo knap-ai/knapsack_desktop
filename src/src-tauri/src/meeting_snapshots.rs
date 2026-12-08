@@ -32,13 +32,51 @@ pub(crate) fn profile_key(expected_email: Option<&str>) -> Option<String> {
   Some(sha256::digest(format!("{}\n{}", uuid.trim(), email)))
 }
 
+fn owner_root(app: &AppHandle, owner: &str) -> Result<PathBuf, String> {
+  Ok(app.path_resolver().app_local_data_dir()
+    .ok_or("Local snapshot storage is unavailable.")?
+    .join("meeting-snapshots-v1").join(owner))
+}
+
 fn root(app: &AppHandle, owner: &str, thread_id: u64) -> Result<PathBuf, String> {
   if thread_id == 0 {
     return Err("This meeting is not saved yet.".into());
   }
-  Ok(app.path_resolver().app_local_data_dir()
-    .ok_or("Local snapshot storage is unavailable.")?
-    .join("meeting-snapshots-v1").join(owner).join(thread_id.to_string()))
+  Ok(owner_root(app, owner)?.join(thread_id.to_string()))
+}
+
+// Feed deletion stages these regular PNG files alongside audio and notes in
+// the existing journal. Never sweep other owners or non-snapshot files.
+pub(crate) fn deletion_paths(app: &AppHandle, thread_ids: &[u64]) -> Result<Vec<PathBuf>, String> {
+  let Some(owner) = profile_key(None) else { return Ok(vec![]); };
+  deletion_paths_for_owner(&owner_root(app, &owner)?, thread_ids)
+}
+
+pub(crate) fn deletion_paths_for_owner(root: &Path, thread_ids: &[u64]) -> Result<Vec<PathBuf>, String> {
+  let is_directory = |path: &Path| -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+      Ok(meta) if meta.file_type().is_dir() => Ok(true),
+      Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+      _ => Err("Could not safely inspect the meeting snapshot directory.".into()),
+    }
+  };
+  if let Some(base) = root.parent() {
+    if !is_directory(base)? { return Ok(vec![]); }
+  }
+  if !is_directory(root)? { return Ok(vec![]); }
+  let mut paths = Vec::new();
+  for &thread_id in thread_ids {
+    let meeting = root.join(thread_id.to_string());
+    if !is_directory(&meeting)? { continue; }
+    for entry in fs::read_dir(&meeting).map_err(|_| "Could not enumerate meeting snapshots.")? {
+      let entry = entry.map_err(|_| "Could not inspect a meeting snapshot.")?;
+      if !entry.file_type().map_err(|_| "Could not inspect a meeting snapshot.")?.is_file() { continue; }
+      if entry.file_name().to_str().and_then(|name| name.strip_suffix(".png")).and_then(parse_id).is_some() {
+        paths.push(entry.path());
+      }
+    }
+  }
+  Ok(paths)
 }
 
 fn parse_id(id: &str) -> Option<i64> {
@@ -167,12 +205,16 @@ pub async fn take_meeting_snapshot(window: Window, recording: State<'_, crate::R
     if !candidate.exists() { return Ok(None); }
     if !outcome.success() { return Err("The Mac could not save the snapshot.".into()); }
     read_png(&candidate)?;
+    // Serialize the final commit with Stop/Start and Delete Recording.
+    let lifecycle = crate::audio::audio::RECORDING_LIFECYCLE_LOCK.lock()
+      .map_err(|_| "Could not verify the active recording.")?;
     if profile_key(None).as_deref() != Some(owner.as_str()) || active_recording().as_ref() != Some(&capture) {
       return Err("The recording or profile changed; the snapshot was not saved.".into());
     }
     let captured_at_ms = chrono::Utc::now().timestamp_millis();
     let id = format!("{captured_at_ms}_{}", uuid::Uuid::new_v4());
     fs::rename(candidate, image_path(&root, &id)?).map_err(|_| "Could not save the snapshot.")?;
+    drop(lifecycle);
     if let Some(main) = window.app_handle().get_window("main") {
       let _ = main.emit("meeting-snapshots-changed", thread_id);
     }
