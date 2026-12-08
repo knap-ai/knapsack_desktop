@@ -48,6 +48,7 @@ export async function createPersonScoutFixture(container: HTMLElement) {
     aborted: 0,
     completed: 0,
   }
+  const localModel = 'qa-local:1b'
   const json = (data: unknown, status = 200) =>
     new Response(JSON.stringify(data), {
       status,
@@ -63,6 +64,16 @@ export async function createPersonScoutFixture(container: HTMLElement) {
     )
   ;(window as any).__knapsackQaTransport__ = (p: any) => {
     const m = p.message
+    if (p.cmd === 'get_privacy_mode_status') {
+      callback(p.callback, {
+        enabled: true,
+        inference: 'local-only',
+        policy_version: 1,
+        telemetry: 'disabled',
+        manifest_sha256: 'synthetic',
+      })
+      return
+    }
     if (p.cmd === 'tauri' && p.__tauriModule === 'Event') {
       if (m?.cmd === 'listen') {
         const id = ++state.sequence
@@ -96,6 +107,8 @@ export async function createPersonScoutFixture(container: HTMLElement) {
       ['/api/clawd/agent-chat', '/api/clawd/chat'].includes(path)
     ) {
       const body = JSON.parse(String(init?.body))
+      if (body.provider !== 'ollama' || body.model !== localModel || body.disableFallback !== true)
+        return deny('unexpected inference route')
       state.requests.push({ path, body })
       if (state.hold) {
         state.pending++
@@ -156,6 +169,10 @@ export async function createPersonScoutFixture(container: HTMLElement) {
         active_provider: 'openai',
         model: 'gpt-5-mini',
         openai_model: 'gpt-5-mini',
+        // Leave the reported provider stale to exercise explicit On-device routing.
+        ollama_enabled: true,
+        ollama_cloud_enabled: false,
+        ollama_model: localModel,
         advanced_mode: false,
         developer_mode: false,
       })
@@ -172,9 +189,9 @@ export async function createPersonScoutFixture(container: HTMLElement) {
       return json({ success: true, running: true, tabs: [] })
     if (path === '/api/knapsack/heartbeat/config')
       return json({ success: true, data: { enabled: false } })
-    if (path === '/api/knapsack/ollama/status') return json({ running: false })
+    if (path === '/api/knapsack/ollama/status') return json({ running: true })
     if (path === '/api/knapsack/ollama/models')
-      return json({ success: true, models: [] })
+      return json({ success: true, models: [{ name: localModel }] })
     if (
       /^\/api\/clawd\/channels\/(whatsapp|imessage|telegram|generic\/[a-z]+)\/status$/.test(
         path,
@@ -219,6 +236,8 @@ export async function createPersonScoutFixture(container: HTMLElement) {
   localStorage.setItem('moltbot_active_provider', 'openai')
   localStorage.setItem('moltbot_openai_model', 'gpt-5-mini')
   localStorage.setItem('moltbot_autonomy_mode', 'assist')
+  const { initializePrivacyMode } = await import('src/utils/privacyMode')
+  await initializePrivacyMode()
   const [{ default: PersonWorkspace }, { default: ClawdChat }] =
     await Promise.all([
       import('src/components/organisms/PersonWorkspace'),

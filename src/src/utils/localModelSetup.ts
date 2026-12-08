@@ -46,7 +46,7 @@ export async function readPullProgress(response: Response, update: (message: str
 }
 
 
-export async function localAiReady(): Promise<boolean> {
+export async function readyLocalAiModel(): Promise<string | null> {
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), 5000)
   try {
@@ -56,9 +56,15 @@ export async function localAiReady(): Promise<boolean> {
       if (!response.ok) throw new Error('Local AI status unavailable')
       return response.json()
     }))
+    const model = provider.ollama_model
     return provider.ollama_enabled === true && !provider.ollama_cloud_enabled && runtime.running === true
-      && typeof provider.ollama_model === 'string' && isLocalModelTag(provider.ollama_model)
-      && catalog.models?.some((model: { name: string }) => model.name === provider.ollama_model) === true
-  } catch { return false }
+      && typeof model === 'string' && isLocalModelTag(model)
+      && catalog.models?.some((entry: { name: string }) => entry.name === model) === true
+      ? model : null
+  } catch { return null }
   finally { clearTimeout(timeout) }
+}
+
+export async function localAiReady(): Promise<boolean> {
+  return (await readyLocalAiModel()) !== null
 }
