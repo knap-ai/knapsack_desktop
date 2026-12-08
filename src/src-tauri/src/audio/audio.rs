@@ -289,7 +289,14 @@ pub async fn start_recording(
   handle: Data<Arc<Handle>>,
   app_handle: Data<tauri::AppHandle>,
 ) -> Result<HttpResponse> {
-  let capture_owner = std::env::var("KNAPSACK_USER_EMAIL").unwrap_or_default();
+  let capture_owner = match super::recovery::active_owner() {
+    Ok(owner) => owner,
+    Err(error) => return Ok(HttpResponse::Conflict().json(json!({
+      "error": error.to_string(),
+      "code": "recording_account_unverified",
+      "status": "error"
+    }))),
+  };
   log::info!(
     "[recording] start_recording: thread_id={} feed_item_id={} event_id={} save_transcript={}",
     data.thread_id,
