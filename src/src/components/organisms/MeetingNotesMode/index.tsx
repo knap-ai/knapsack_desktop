@@ -1,5 +1,6 @@
 import { findSavedMeetingTemplate } from 'src/utils/meetingTemplateProvenance'
 import RecoveredCopy from './RecoveredCopy'
+import { MeetingSnapshots } from 'src/components/molecules/MeetingSnapshots'
 import { finalizedNotesHandoff } from './finalizedNotesHandoff'
 import { MeetingPeopleAddButton, useMeetingPeopleActions } from './MeetingPeopleActions'
 import { exactMeetingPeopleLocator } from 'src/api/meetingPeopleActions'
@@ -2468,6 +2469,9 @@ Be direct, specific, and concise. No filler text.`
           />
           </div>
         )}
+
+        <MeetingSnapshots key={`${thread.id}:${userEmail || ''}:${getProfileRevision()}`}
+          threadId={thread.id} profileEmail={userEmail || ''} active={isMeetingRecording} />
 
         {/* Meeting prep: shown when notes are empty and not recording */}
         {!notesMarkdown.trim() &&

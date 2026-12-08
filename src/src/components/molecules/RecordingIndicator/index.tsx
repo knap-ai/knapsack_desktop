@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/tauri'
 import { listen } from '@tauri-apps/api/event'
 import { appWindow } from '@tauri-apps/api/window'
 import { isRecordingStatus } from 'src/api/recording'
+import { SnapshotIcon, supportsMeetingSnapshots } from 'src/components/molecules/MeetingSnapshots'
 
 function RecordingIndicator() {
   const [elapsed, setElapsed] = useState(0)
@@ -10,6 +11,10 @@ function RecordingIndicator() {
   const [isActive, setIsActive] = useState(false)
   const [stopPending, setStopPending] = useState(false)
   const [stopError, setStopError] = useState<string | null>(null)
+
+  const [snapshotThread, setSnapshotThread] = useState<number | null>(null)
+  const [snapshotBusy, setSnapshotBusy] = useState(false)
+  const [snapshotStatus, setSnapshotStatus] = useState('')
 
   // Listen for recording start/stop events from the main window
   useEffect(() => {
@@ -25,6 +30,7 @@ function RecordingIndicator() {
         if (disposed || epoch !== captureEpoch || !status) return
         const active = status.isRecording && !status.isStarting && !status.isStopping
         setIsActive(active)
+        setSnapshotThread(active && typeof status.threadId === 'number' ? status.threadId : null)
         if (!active) await invoke('hide_recording_indicator')
       } catch {
         // A transient status failure is not evidence that capture stopped.
@@ -36,6 +42,7 @@ function RecordingIndicator() {
       captureEpoch += 1
       setElapsed(0)
       setStopError(null)
+      setSnapshotStatus('')
       void refresh()
     })
     const unlistenStop = listen('recording-indicator-hide', () => {
@@ -80,6 +87,21 @@ function RecordingIndicator() {
     }
     setIsDragging(false)
   }, [isDragging])
+
+  const takeSnapshot = async (e: React.MouseEvent) => {
+    e.stopPropagation()
+    if (!snapshotThread || snapshotBusy) return
+    setSnapshotBusy(true)
+    setSnapshotStatus('Select an area. Press Esc to cancel.')
+    try {
+      const snapshot = await invoke('take_meeting_snapshot', { threadId: snapshotThread })
+      setSnapshotStatus(snapshot ? 'Snapshot saved to this meeting on this Mac.' : '')
+    } catch (error) {
+      setSnapshotStatus(String(error))
+    } finally {
+      setSnapshotBusy(false)
+    }
+  }
 
   const handleStop = useCallback(async (e: React.MouseEvent) => {
     e.stopPropagation()
@@ -167,6 +189,23 @@ function RecordingIndicator() {
         >
           {formatElapsed(elapsed)}
         </span>
+
+        {supportsMeetingSnapshots() && isActive && snapshotThread !== null && (
+          <button
+            type="button"
+            onClick={takeSnapshot}
+            aria-label={snapshotStatus ? `Take meeting snapshot. ${snapshotStatus}` : 'Take meeting snapshot'}
+            disabled={snapshotBusy || stopPending}
+            title={snapshotStatus || 'Take meeting snapshot'}
+            style={{
+              display: 'grid', placeItems: 'center', width: 24, height: 24,
+              borderRadius: 8, border: 'none', color: '#456421', background: '#EDF3E7',
+              cursor: snapshotBusy ? 'wait' : 'pointer', flexShrink: 0, padding: 0,
+            }}
+          >
+            {snapshotStatus.startsWith('Snapshot saved') ? <span aria-hidden="true">✓</span> : <SnapshotIcon />}
+          </button>
+        )}
 
         {/* Stop button */}
         <button

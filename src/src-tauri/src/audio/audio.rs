@@ -290,6 +290,7 @@ pub async fn start_recording(
   app_handle: Data<tauri::AppHandle>,
 ) -> Result<HttpResponse> {
   let capture_owner = std::env::var("KNAPSACK_USER_EMAIL").unwrap_or_default();
+  let snapshot_profile = crate::meeting_snapshots::profile_key(if capture_owner.trim().is_empty() { None } else { Some(capture_owner.as_str()) });
   log::info!(
     "[recording] start_recording: thread_id={} feed_item_id={} event_id={} save_transcript={}",
     data.thread_id,
@@ -383,6 +384,7 @@ pub async fn start_recording(
 
   let capture_gate = Arc::new(super::capture_lifecycle::CaptureGate::new());
   *recording_state.capture_gate.lock().unwrap() = Some(capture_gate.clone());
+  *recording_state.snapshot_profile.lock().unwrap() = snapshot_profile;
   recording_state.is_starting.store(true, Ordering::Relaxed);
   recording_state.is_recording.store(true, Ordering::Relaxed);
   recording_state.is_paused.store(false, Ordering::Relaxed);
