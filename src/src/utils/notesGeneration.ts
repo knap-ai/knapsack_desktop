@@ -1,5 +1,18 @@
-// Notes have one finite lifetime, including preparation, queue wait and streaming.
+// Bound preparation, waiting and inference independently. A busy queue must
+// not consume the actual model's time budget.
 export const NOTES_GENERATION_DEADLINE_MS = 180000
+export const NOTES_PREPARATION_DEADLINE_MS = 30000
+
+type QueueJob = { diagnosticKind?: string; signal?: AbortSignal }
+const isNotes = (job: QueueJob) => job.diagnosticKind === 'notes'
+export function enqueueCompletion<T extends QueueJob>(pending: T[], job: T): T[] {
+  const live = pending.filter(item => !item.signal?.aborted)
+  return isNotes(job) ? [...live, job] : [job, ...live]
+}
+export function nextCompletion<T extends QueueJob>(pending: T[]) {
+  const live = pending.filter(job => !job.signal?.aborted)
+  return live.find(isNotes) ?? live[0]
+}
 
 export function waitForAbort<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return work
@@ -19,11 +32,28 @@ const writes = new Map<number, Promise<unknown>>()
 export class NotesGeneration {
   readonly controller = new AbortController()
   readonly signal = this.controller.signal
-  private timer: ReturnType<typeof setTimeout>
+  private timer?: ReturnType<typeof setTimeout>
+  private phase = 'preparing'
   constructor(readonly threadId: number, private readonly sourceCurrent?: () => boolean) {
     generations.get(threadId)?.cancel(new Error('Note generation replaced by a newer attempt.'))
     generations.set(threadId, this)
-    this.timer = setTimeout(() => this.cancel(new Error('Note generation timed out. Your transcript is saved. Retry notes.')), NOTES_GENERATION_DEADLINE_MS)
+    this.deadline(NOTES_PREPARATION_DEADLINE_MS, 'Reading the meeting took too long.')
+  }
+  private deadline(ms: number, message: string) {
+    clearTimeout(this.timer)
+    this.timer = setTimeout(() => this.cancel(new Error(`${message} Your transcript is saved. Retry notes.`)), ms)
+  }
+  enterQueue() {
+    this.check()
+    if (this.phase !== 'preparing') return
+    this.phase = 'queued'
+    this.deadline(NOTES_GENERATION_DEADLINE_MS, 'Notes waited too long for the AI queue.')
+  }
+  startWriting() {
+    this.check()
+    if (this.phase !== 'queued') return
+    this.phase = 'writing'
+    this.deadline(NOTES_GENERATION_DEADLINE_MS, 'Writing notes took too long.')
   }
   current() { return generations.get(this.threadId) === this && !this.signal.aborted }
   check() {

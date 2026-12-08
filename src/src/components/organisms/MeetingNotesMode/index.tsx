@@ -1477,10 +1477,11 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
       ? 'Writing your notes…'
       : synthesisPhase === 'reading-transcript'
         ? 'Reading the transcript…'
-        : 'Preparing your notes…'
+        : synthesisPhase === 'queued'
+          ? 'Waiting for AI to write your notes…'
+          : 'Preparing your notes…'
 
-  const [synthTimedOut, setSynthTimedOut] = useState(false)
-  const showNotesProcessing = !synthTimedOut && (isEndingMeetingState || isSynthesizing())
+  const showNotesProcessing = isEndingMeetingState || isSynthesizing()
 
   // The brief is most useful before and during the conversation. Once note
   // synthesis starts, make room for the live notes while leaving the drawer
@@ -1515,24 +1516,6 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
       window.removeEventListener(PROFILE_CHANGED_EVENT, invalidate)
     }
   }, [slackScope, eligibleSlackWarmup, thread.id, userEmail, meeting?.calendar_account_email])
-
-  useEffect(() => {
-    if (notesSynthesisActive && !synthTimedOut) {
-      // Safety timeout: if synthesizing takes more than 3 minutes, stop the spinner
-      const timeout = setTimeout(() => {
-        setSynthTimedOut(true)
-        handleErrorContact('Note generation is taking longer than expected. Your recording was saved — you can regenerate notes from the template menu.')
-      }, 3 * 60 * 1000)
-
-      return () => {
-        clearTimeout(timeout)
-      }
-    } else {
-      if (!notesSynthesisActive) {
-        setSynthTimedOut(false)
-      }
-    }
-  }, [notesSynthesisActive, synthTimedOut])
 
   const recordingStatusBadge = isMeetingRecording && (
     <span className="notetaker-note__meta-item notetaker-note__meta-item--recording">
