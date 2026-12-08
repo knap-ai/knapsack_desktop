@@ -275,6 +275,12 @@ test('meeting title spans the header and controls wrap on the metadata row', () 
   }
 })
 
+test('meeting date and attendee chips match the action buttons in height', () => {
+  const styles = source('main.css')
+  assert.match(styles, /\.notetaker-note__heading \.notetaker-note__meta-item,\s*\.notetaker-note__record-controls button,\s*\.meeting-link-button\s*\{\s*min-height: 36px;/)
+  assert.doesNotMatch(styles, /\.notetaker-note__heading \.notetaker-note__meta-item\s*\{[^}]*min-height:/)
+})
+
 test('brief actions share a row and catch-up submits only the visible question', () => {
   const notes = source('components/organisms/MeetingNotesMode/index.tsx')
   assert.match(notes, /brief-drawer-actions[\s\S]*?brief-drawer-refresh[\s\S]*?Refresh brief[\s\S]*?brief-drawer-miss/)
