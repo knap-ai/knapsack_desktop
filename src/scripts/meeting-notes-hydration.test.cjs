@@ -270,7 +270,8 @@ test('cancelled generation cannot overwrite newer notes after explicit retry', {
 });
 test('queue wait expires, never submits expired job, and retry saves once', {timeout:1000}, async t => {
  t.mock.timers.enable({apis:['setTimeout']});const h=incidentHook();const job=h.render().synthesizeContent(41,'',undefined);job.catch(()=>{});await flush();const old=h.queue();
- t.mock.timers.tick(180000);await flush();await assert.rejects(job,/timed out/);
+ assert.equal(h.render().synthesisPhase,'queued');
+ t.mock.timers.tick(180000);await flush();await assert.rejects(job,/Waiting for the AI queue timed out/);
  assert.equal(h.render().isLLMLoading,false);assert.equal(h.render().synthesisPhase,'idle');assert.ok(h.render().error);
  let requests=0;await incidentCompletion('queue',{getChatCompletionStream:async()=>{requests++;throw Error('must not submit')}})(old);assert.equal(requests,0);
  const retry=h.render().synthesizeContent(41,'',undefined);await flush();await h.queue().messageFinishCallback('Retry fictional notes');await retry;
@@ -280,16 +281,17 @@ test('headers then stalled midstream expires, cancels reader, releases consumer,
  t.mock.timers.enable({apis:['setTimeout']});const h=incidentHook();const job=h.render().synthesizeContent(42,'',undefined);job.catch(()=>{});await flush();const old=h.queue();
  let cancel=0,read=0,late;const reader={read:()=>++read===1?Promise.resolve({done:false,value:new TextEncoder().encode('data: {"choices":[{"text":"Partial fictional notes"}]}\n\n')}):new Promise(r=>late=r),cancel:async()=>{cancel++}};
  const consumer=incidentCompletion('stream',{getChatCompletionStream:async()=>reader})(old);await flush();assert.equal(read,2);
- t.mock.timers.tick(180000);await flush();await assert.rejects(job,/timed out/);await consumer;assert.equal(cancel,1);
+ t.mock.timers.tick(180000);await flush();await assert.rejects(job,/Writing notes timed out/);await consumer;assert.equal(cancel,1);
  assert.equal(h.effects.writes.length,0);assert.equal(h.effects.deleted,0);assert.equal(h.render().streamingMarkdown,'');
  const retry=h.render().synthesizeContent(42,'',undefined);await flush();await h.queue().messageFinishCallback('Complete retry notes');await retry;
  late({done:true});await flush();assert.equal(h.effects.writes.length,1);assert.equal(h.effects.writes[0].notes,'Complete retry notes');
 });
 test('pending local save times out honestly and replacement writes remain ordered', {timeout:1000}, async t => {
  t.mock.timers.enable({apis:['setTimeout']});let settle;const h=incidentHook({save:()=>new Promise(r=>settle=r)});
- const oldJob=h.render().synthesizeContent(43,'',undefined);oldJob.catch(()=>{});await flush();const old=h.queue();const oldFinish=old.messageFinishCallback('Older submitted notes');await flush();
- t.mock.timers.tick(180000);await flush();await assert.rejects(oldJob,/timed out/);assert.equal(h.render().isLLMLoading,false);assert.equal(h.effects.deleted,0);
- const retry=h.render().synthesizeContent(43,'',undefined);await flush();const newFinish=h.queue().messageFinishCallback('Newer retry notes');await flush();assert.equal(h.effects.writes.length,1);
+ const oldJob=h.render().synthesizeContent(43,'',undefined);oldJob.catch(()=>{});await flush();const old=h.queue();old.onCompletionStart();const oldFinish=old.messageFinishCallback('Older submitted notes');await flush();
+ assert.equal(h.render().synthesisPhase,'saving');assert.equal(h.effects.writes.length,1);
+ t.mock.timers.tick(180000);await flush();await assert.rejects(oldJob,/Saving notes timed out before Knapsack could confirm the save/);assert.equal(h.render().isLLMLoading,false);assert.equal(h.effects.deleted,0);
+ const retry=h.render().synthesizeContent(43,'',undefined);await flush();const replacement=h.queue();replacement.onCompletionStart();const newFinish=replacement.messageFinishCallback('Newer retry notes');await flush();assert.equal(h.effects.writes.length,1);
  settle({ok:true,json:async()=>({success:true})});await flush();await oldFinish;assert.equal(h.effects.writes.length,2);assert.equal(h.effects.writes[1].notes,'Newer retry notes');
  settle({ok:true,json:async()=>({success:true})});await newFinish;await retry;assert.equal(h.effects.finished,1);
 });
@@ -297,7 +299,7 @@ test('pending local save times out honestly and replacement writes remain ordere
 test('headers wait expires and releases consumer without saving, then retry works', {timeout:1000}, async t => {
  t.mock.timers.enable({apis:['setTimeout']});const h=incidentHook();const job=h.render().synthesizeContent(45,'',undefined);job.catch(()=>{});await flush();let requests=0;
  const consumer=incidentCompletion('headers',{getChatCompletionStream:async(...args)=>{requests++;assert.ok(args[9]);return new Promise(()=>{})}})(h.queue());await flush();
- t.mock.timers.tick(180000);await flush();await assert.rejects(job,/timed out/);await consumer;assert.equal(requests,1);assert.equal(h.effects.writes.length,0);assert.equal(h.effects.deleted,0);
+ t.mock.timers.tick(180000);await flush();await assert.rejects(job,/Writing notes timed out/);await consumer;assert.equal(requests,1);assert.equal(h.effects.writes.length,0);assert.equal(h.effects.deleted,0);
  const retry=h.render().synthesizeContent(45,'',undefined);await flush();await h.queue().messageFinishCallback('Fictional retry notes');await retry;assert.equal(h.effects.writes.length,1);
 });
 test('manual edit cancels old generation and cannot be overwritten by late completion', {timeout:1000}, async()=>{
@@ -321,7 +323,7 @@ for(const latency of [106000,200000])test(`actual notes fetch and queue consumer
  vm.runInNewContext(ts.transpileModule('class Fixture {\n'+source.slice(start,end)+'\n}\nexports.Fixture=Fixture;',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText,{exports:out,Error,HttpError:class extends Error{},KN_API_STREAM_LLM_COMPLETE:'fixture',logError:()=>{},throwChatCompletionError:()=>{throw Error('synthetic request failure')},fetch:(_url,{signal})=>{requests++;return new Promise((resolve,reject)=>{signal.addEventListener('abort',()=>reject(signal.reason),{once:true});setTimeout(()=>{backendFinished++;let read=0;resolve({ok:true,body:{getReader:()=>({read:async()=>++read===1?{done:false,value:new TextEncoder().encode('data: {"choices":[{"text":"Fictional delayed notes"}]}\n\ndata: [DONE]\n\n')}:{done:true},cancel:async()=>{}})}})},latency)})}});
  const h=incidentHook();const job=h.render().synthesizeContent(49,'',undefined);job.catch(()=>{});await flush();const consumer=incidentCompletion('actual',new out.Fixture())(h.queue());await flush();
  t.mock.timers.tick(latency===106000?106000:180000);await flush();await consumer;
- if(latency===106000){await job;assert.equal(h.effects.writes.length,1);assert.equal(h.effects.finished,1)}else{await assert.rejects(job,/timed out/);t.mock.timers.tick(20000);await flush();assert.equal(backendFinished,1);assert.equal(h.effects.writes.length,0);assert.equal(h.effects.deleted,0);assert.equal(h.effects.finished,0)}
+ if(latency===106000){await job;assert.equal(h.effects.writes.length,1);assert.equal(h.effects.finished,1)}else{await assert.rejects(job,/Writing notes timed out/);t.mock.timers.tick(20000);await flush();assert.equal(backendFinished,1);assert.equal(h.effects.writes.length,0);assert.equal(h.effects.deleted,0);assert.equal(h.effects.finished,0)}
  assert.equal(requests,1);assert.equal(h.render().isLLMLoading,false);
 });
 
