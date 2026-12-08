@@ -290,6 +290,7 @@ pub async fn start_recording(
   app_handle: Data<tauri::AppHandle>,
 ) -> Result<HttpResponse> {
   let capture_owner = std::env::var("KNAPSACK_USER_EMAIL").unwrap_or_default();
+  let snapshot_profile = crate::meeting_snapshots::profile_key(if capture_owner.trim().is_empty() { None } else { Some(capture_owner.as_str()) });
   log::info!(
     "[recording] start_recording: thread_id={} feed_item_id={} event_id={} save_transcript={}",
     data.thread_id,
@@ -383,6 +384,7 @@ pub async fn start_recording(
 
   let capture_gate = Arc::new(super::capture_lifecycle::CaptureGate::new());
   *recording_state.capture_gate.lock().unwrap() = Some(capture_gate.clone());
+  *recording_state.snapshot_profile.lock().unwrap() = snapshot_profile;
   recording_state.is_starting.store(true, Ordering::Relaxed);
   recording_state.is_recording.store(true, Ordering::Relaxed);
   recording_state.is_paused.store(false, Ordering::Relaxed);
@@ -1386,6 +1388,7 @@ fn recording_file_candidates(
 }
 
 fn stage_recording_files(
+  app_handle: &tauri::AppHandle,
   feed_item_id: u64,
   deleted: &DeletedRecordingData,
 ) -> Result<StagedRecordingFiles, Error> {
@@ -1394,7 +1397,10 @@ fn stage_recording_files(
       "Could not locate the home folder for transcript cleanup".to_string(),
     ));
   };
-  stage_recording_paths(&home_dir,feed_item_id,None,recording_file_candidates(&home_dir,deleted)?)
+  let mut files = recording_file_candidates(&home_dir, deleted)?;
+  files.extend(crate::meeting_snapshots::deletion_paths(app_handle, &deleted.thread_ids)
+    .map_err(Error::KSError)?);
+  stage_recording_paths(&home_dir, feed_item_id, None, files)
 }
 fn stage_recording_paths(home_dir:&Path,feed_item_id:u64,transcript_thread_id:Option<u64>,candidates:Vec<PathBuf>)->Result<StagedRecordingFiles,Error> {
   let mut staged = StagedRecordingFiles {
@@ -1563,6 +1569,7 @@ pub fn recover_staged_recording_deletions() -> Result<(), Error> {
 pub async fn delete_recording(
   path: web::Path<u64>,
   recording_state: web::Data<RecordingState>,
+  app_handle: web::Data<tauri::AppHandle>,
 ) -> HttpResponse {
   let feed_item_id = path.into_inner();
   let _lifecycle_guard = RECORDING_LIFECYCLE_LOCK.lock().unwrap();
@@ -1579,7 +1586,7 @@ pub async fn delete_recording(
   let _recovery_guard=super::recovery::lifecycle_guard();
   let mut connection = get_db_conn();
   match delete_recording_rows(&mut connection, feed_item_id, |deleted| {
-    stage_recording_files(feed_item_id, deleted)
+    stage_recording_files(app_handle.get_ref(), feed_item_id, deleted)
   }) {
     Ok(deleted) => HttpResponse::Ok().json(json!({
       "success": true,
@@ -2355,13 +2362,24 @@ mod tests {
       )
       .unwrap();
 
-    let deleted =
-      delete_recording_rows(&mut connection, 1, |_| Ok(StagedRecordingFiles::default())).unwrap();
+    let temp_home = TempDir::new().unwrap();
+    std::fs::create_dir_all(temp_home.path().join(".knapsack")).unwrap();
+    let owner = temp_home.path().join("snapshots/owner");
+    let snapshot = write_snapshot_fixture(&owner, 10);
+    let neighbor = write_snapshot_fixture(&owner, 20);
+    let other_owner = write_snapshot_fixture(&temp_home.path().join("snapshots/other"), 10);
+    let deleted = delete_recording_rows(&mut connection, 1, |deleted| {
+      let files = crate::meeting_snapshots::deletion_paths_for_owner(&owner, &deleted.thread_ids)
+        .map_err(Error::KSError)?;
+      stage_recording_paths(temp_home.path(), 1, None, files)
+    }).unwrap();
+    assert!(!snapshot.exists());
+    assert!(neighbor.is_file());
+    assert!(other_owner.is_file());
 
     assert_eq!(deleted.thread_ids, vec![10, 11]);
     assert!(deleted.transcript_filenames.is_empty());
     assert!(deleted.saved_transcript_paths.is_empty());
-    let temp_home = TempDir::new().unwrap();
     let audio_dir = temp_home.path().join(".knapsack/audio");
     std::fs::create_dir_all(&audio_dir).unwrap();
     std::fs::write(audio_dir.join("10_input_0.flac"), b"audio").unwrap();
@@ -2445,6 +2463,14 @@ mod tests {
     assert_eq!(row_count(&connection, "transcripts", 100), 1);
   }
 
+  fn write_snapshot_fixture(owner: &Path, thread_id: u64) -> PathBuf {
+    let meeting = owner.join(thread_id.to_string());
+    std::fs::create_dir_all(&meeting).unwrap();
+    let file = meeting.join(format!("100_{}.png", uuid::Uuid::new_v4()));
+    std::fs::write(&file, b"snapshot fixture").unwrap();
+    file
+  }
+
   #[test]
   fn database_failure_restores_staged_recording_files() {
     let mut connection = Connection::open_in_memory().unwrap();
@@ -2457,17 +2483,21 @@ mod tests {
        INSERT INTO transcripts VALUES (100, 10, 'recording.txt');",
     ).unwrap();
     let temp_dir = TempDir::new().unwrap();
+    std::fs::create_dir_all(temp_dir.path().join(".knapsack")).unwrap();
+    let owner = temp_dir.path().join("snapshots/owner");
+    let snapshot = write_snapshot_fixture(&owner, 10);
+    let other_meeting = write_snapshot_fixture(&owner, 20);
     let original = temp_dir.path().join("recording.txt");
-    let staged_path = temp_dir.path().join(".recording.staged");
     std::fs::write(&original, b"notes").unwrap();
 
-    let result = delete_recording_rows(&mut connection, 1, |_| {
-      std::fs::rename(&original, &staged_path).unwrap();
-      Ok(StagedRecordingFiles {
-        paths: vec![(original.clone(), staged_path.clone())],
-        restore_on_drop: true,
-        manifest_path: None,
-      })
+    let result = delete_recording_rows(&mut connection, 1, |deleted| {
+      let mut files = crate::meeting_snapshots::deletion_paths_for_owner(&owner, &deleted.thread_ids)
+        .map_err(Error::KSError)?;
+      files.push(original.clone());
+      let staged = stage_recording_paths(temp_dir.path(), 1, None, files)?;
+      assert!(!snapshot.exists());
+      assert!(other_meeting.is_file());
+      Ok(staged)
     });
 
     assert!(
@@ -2475,7 +2505,9 @@ mod tests {
       "missing dependent tables should fail the SQL deletion"
     );
     assert_eq!(std::fs::read(&original).unwrap(), b"notes");
-    assert!(!staged_path.exists());
+    assert_eq!(std::fs::read(&snapshot).unwrap(), b"snapshot fixture");
+    assert!(other_meeting.is_file());
+    assert_eq!(std::fs::read_dir(temp_dir.path().join(".knapsack")).unwrap().count(), 0);
     assert_eq!(row_count(&connection, "feed_items", 1), 1);
   }
 

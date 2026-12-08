@@ -301,7 +301,7 @@ test('external indicator is vertical in both the web view and native window', ()
   const native = source('../src-tauri/src/main.rs')
   assert.match(pill, /flexDirection: 'column'/)
   assert.match(pill, /width: 25, height: 25, flexShrink: 0, objectFit: 'contain'/)
-  assert.match(native, /"recording-indicator",[\s\S]*?\.inner_size\(64\.0, 112\.0\)/)
+  assert.match(native, /"recording-indicator",[\s\S]*?\.inner_size\(64\.0, if cfg!\(target_os = "macos"\) \{ 146\.0 \} else \{ 112\.0 \}\)/)
 })
 
 test('the mic meter belongs to the active-recording status', () => {
