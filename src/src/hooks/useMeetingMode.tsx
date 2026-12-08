@@ -26,6 +26,7 @@ import { PROFILE_KEY } from './auth/useAuth'
 
 type LLMParams = {
   diagnosticKind?: 'notes' | 'completion'
+  onCompletionStart?: () => void
   signal?: AbortSignal
   prompt: string
   semanticSearchQuery: string
