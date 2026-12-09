@@ -19,9 +19,10 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname,'../sr
 function fixture(data, current = 44, responseOk = true, options = {}) {
   const edits={current:0}, ticket={current:0}, view={current:0}; let profileRevision=0
   const state = { error: null, notes: 'stale previous notes', synthesis: 'stale synthesis notes', editor: 'stale editor', loading: true, writes: 0, gets: 0, recordingMetadata: null }
+  let fixtureProfile = 'profile' in options ? options.profile : {email:'fixture@example.test',uuid:'fixture-owner'}
   const exports = {}
   vm.runInNewContext(code, {
-    localStorage: { getItem: () => null }, notesReadTicket:ticket, notesHydrationRevision:edits, notesViewEpoch:view, classifyMeetingNotesRead:sourceAdmission.classifyMeetingNotesRead, getProfileRevision:()=>profileRevision, userEmail:'fixture@example.test', KNLocalStorage:{getItem:async()=>({email:'fixture@example.test',uuid:'fixture-owner'})}, setNotesReadError:value=>{state.error=value}, exports, thread: { id: 44 }, KN_API_NOTES: 'fixture-notes', activeNotesThreadIdRef: { current },
+    localStorage: { getItem: () => null }, notesReadTicket:ticket, notesHydrationRevision:edits, notesViewEpoch:view, classifyMeetingNotesRead:sourceAdmission.classifyMeetingNotesRead, getProfileRevision:()=>profileRevision, userEmail:'fixture@example.test', KNLocalStorage:{getItem:async()=>fixtureProfile}, setNotesReadError:value=>{state.error=value}, exports, thread: { id: 44, ...options.thread }, meeting: options.meeting, KN_API_NOTES: 'fixture-notes', activeNotesThreadIdRef: { current },
     getSavedMeetingNotes: async (id,owner) => { assert.equal(id,44); assert.equal(owner.uuid,'fixture-owner'); state.gets++;return options.responses ? options.responses[state.gets-1] : {success:responseOk,data:data ? {...data,thread_id:id} : data} },
     editor: {
       storage: { markdown: { parser: { parse: text => text } } },
@@ -33,8 +34,39 @@ function fixture(data, current = 44, responseOk = true, options = {}) {
     setRecordingMetadata: value => { state.recordingMetadata = value },
     logError: () => {}, DOMException, Error,
   })
-  return { state, read: exports.fetchNotes, changed:()=>{edits.current++}, accountRoundTrip:()=>{profileRevision+=2}, viewRoundTrip:()=>{view.current+=2} }
+  return { state, read: exports.fetchNotes, setProfile: profile => { fixtureProfile = profile; profileRevision++ }, changed:()=>{edits.current++}, accountRoundTrip:()=>{profileRevision+=2}, viewRoundTrip:()=>{view.current+=2} }
 }
+
+test('unsigned calendar preview does not report failed saved notes', async () => {
+  const f = fixture({exists:false,notes:null}, 44, true, {profile:null,meeting:{start:Date.now()/1000+86400}})
+  assert.equal(await f.read(), null)
+  assert.equal(f.state.error, null)
+  assert.equal(f.state.loading, false)
+  assert.equal(f.state.gets, 0)
+  assert.equal(f.state.writes, 0)
+})
+
+test('a recorded meeting still requires sign-in and can retry after sign-in', async () => {
+  const f = fixture({exists:true,notes:'Fictional notes'}, 44, true, {profile:null,thread:{recorded:true},meeting:{start:Date.now()/1000+86400}})
+  assert.equal(await f.read(), null)
+  assert.match(f.state.error, /Sign in to Knapsack/)
+  await assert.rejects(f.read(undefined,true), /Sign in to Knapsack/)
+  assert.equal(f.state.gets, 0)
+  f.setProfile({email:'fixture@example.test',uuid:'fixture-owner'})
+  assert.equal(await f.read(), 'Fictional notes')
+  assert.equal(f.state.error, null)
+  assert.equal(f.state.gets, 1)
+  assert.equal(f.state.writes, 0)
+})
+
+test('mismatched accounts do not read notes or admit synthesis', async () => {
+  const f = fixture({exists:true,notes:'Fictional notes'}, 44, true, {profile:{email:'different@example.test',uuid:'different-owner'}})
+  assert.equal(await f.read(), null)
+  assert.match(f.state.error, /Switch back to the account/)
+  await assert.rejects(f.read(undefined,true), /Switch back to the account/)
+  assert.equal(f.state.gets, 0)
+  assert.equal(f.state.writes, 0)
+})
 
 test('saved notes GET displays content without scheduling autosave', async () => {
   const f = fixture({ exists: true, notes: 'Fictional saved meeting notes' })
