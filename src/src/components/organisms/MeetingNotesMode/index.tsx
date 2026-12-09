@@ -965,7 +965,7 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
       notesController.abort()
       if (initialLoadingTimerRef.current) clearTimeout(initialLoadingTimerRef.current)
     }
-  }, [thread.id, editor, isLLMLoading, synthesisState])
+  }, [thread.id, editor, isLLMLoading, synthesisState, userEmail, activeSpellingUser])
 
   useEffect(() => {
     closeTranscript()
@@ -1132,7 +1132,23 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
       const profileRevision = getProfileRevision()
       const editRevision = notesHydrationRevision.current
       const profile = await KNLocalStorage.getItem('KN_PROFILE')
-      if (!profile?.email || !profile.uuid || (userEmail && profile.email.toLowerCase() !== userEmail.toLowerCase())) throw new Error('This meeting account needs attention before saved notes can be read.')
+      if (!profile?.email || !profile.uuid || (userEmail && profile.email.toLowerCase() !== userEmail.toLowerCase())) {
+        const missingProfile = !profile?.email || !profile.uuid
+        const message = missingProfile
+          ? 'Sign in to Knapsack to load saved meeting notes.'
+          : 'Switch back to the account that opened this meeting, then retry loading notes.'
+        if (failClosed) throw new Error(message)
+        if (!signal?.aborted && activeNotesThreadIdRef.current === requestedThreadId &&
+            notesViewEpoch.current === viewEpoch && ticket === notesReadTicket.current &&
+            profileRevision === getProfileRevision()) {
+          // An upcoming calendar preview can open before Desktop sign-in.
+          // Do not replace the account-bound read with a less-scoped fallback.
+          const previewOnly = missingProfile && typeof meeting?.start === 'number' &&
+            meeting.start > Date.now() / 1000 && !thread.recorded && !thread.savedTranscript
+          setNotesReadError(previewOnly ? null : message)
+        }
+        return null
+      }
       const data = await getSavedMeetingNotes(requestedThreadId,{email:profile.email,uuid:profile.uuid})
       if (data.success !== true || !data.data || data.data.thread_id !== requestedThreadId || typeof data.data.exists !== 'boolean' || (data.data.exists ? typeof data.data.notes !== 'string' : data.data.notes !== null)) throw new Error('Saved notes could not be read.')
       const outcome=classifyMeetingNotesRead({
