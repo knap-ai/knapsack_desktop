@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::{
   collections::{BTreeMap, HashSet},
   fs,
+  io::Read,
   path::{Path, PathBuf},
   sync::{Mutex, MutexGuard},
 };
@@ -171,6 +172,64 @@ fn input_for_chunk(audio: &str) -> Option<String> {
   uuid::Uuid::parse_str(capture).ok()?;
   Some(format!("{}_input_{}", thread, capture))
 }
+const OWNER_UNVERIFIED: &str = "Could not verify the recording account. Existing audio was preserved.";
+
+fn owner_error() -> Error {
+  Error::KSError(OWNER_UNVERIFIED.into())
+}
+
+/// Read the active Desktop identity, never the optional Scout/Knapsack
+/// service account. A truly absent profile retains local-only recording,
+/// but its empty owner must never prove recovery authorization.
+fn owner_at(root: &Path, conn: &rusqlite::Connection) -> Result<String, Error> {
+  let root_meta = match fs::symlink_metadata(root) {
+    Ok(meta) => meta,
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+    Err(_) => return Err(owner_error()),
+  };
+  if !root_meta.is_dir() || root_meta.file_type().is_symlink() {
+    return Err(owner_error());
+  }
+  let path = root.join("profile.dat");
+  let meta = match fs::symlink_metadata(&path) {
+    Ok(meta) => meta,
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+    Err(_) => return Err(owner_error()),
+  };
+  if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > 262144 {
+    return Err(owner_error());
+  }
+  let mut value = Vec::new();
+  fs::File::open(path).map_err(|_| owner_error())?.take(262145)
+    .read_to_end(&mut value).map_err(|_| owner_error())?;
+  if value.len() > 262144 {
+    return Err(owner_error());
+  }
+  let value: serde_json::Value = serde_json::from_slice(&value).map_err(|_| owner_error())?;
+  let Some(profile) = value.as_object().ok_or_else(owner_error)?.get("KN_PROFILE") else {
+    return Ok(String::new());
+  };
+  if profile.is_null() {
+    return Ok(String::new());
+  }
+  let uuid = profile["uuid"].as_str().filter(|v| !v.trim().is_empty()).ok_or_else(owner_error)?;
+  let email = profile["email"].as_str().map(|s| s.trim().to_lowercase())
+    .filter(|v| !v.is_empty() && v.contains('@')).ok_or_else(owner_error)?;
+  let (email_rows, matching_rows): (u64, u64) = conn.query_row(
+    "SELECT count(*), count(CASE WHEN uuid=?1 THEN 1 END) FROM users WHERE lower(trim(email))=?2",
+    rusqlite::params![uuid, email],
+    |row| Ok((row.get(0)?, row.get(1)?)),
+  ).map_err(|_| owner_error())?;
+  if (email_rows, matching_rows) != (1, 1) {
+    return Err(owner_error());
+  }
+  Ok(email)
+}
+
+pub(crate) fn active_owner() -> Result<String, Error> {
+  owner_at(&root()?, &crate::db::db::get_db_conn())
+}
+
 pub fn begin(
   thread: u64,
   input: &str,
@@ -184,7 +243,7 @@ pub fn begin(
   if path.exists() {
     return Err(Error::KSError("Capture identity already exists".into()));
   }
-  if owner != std::env::var("KNAPSACK_USER_EMAIL").unwrap_or_default() {
+  if owner != owner_at(&root, &crate::db::db::get_db_conn())? {
     return Err(Error::KSError(
       "Account changed before recording started".into(),
     ));
@@ -442,12 +501,11 @@ fn persist_in(root: &Path, audio: &str, text: &str) -> Result<bool, Error> {
   Ok(true)
 }
 pub fn check_owner(audio: &str) -> Result<(), Error> {
+  if input_for_chunk(audio).is_none() {
+    return Ok(());
+  }
   let _guard = lifecycle_guard();
-  check_owner_in(
-    &root()?,
-    audio,
-    &std::env::var("KNAPSACK_USER_EMAIL").unwrap_or_default(),
-  )
+  check_owner_in(&root()?, audio, &active_owner()?)
 }
 fn check_owner_in(root: &Path, audio: &str, owner: &str) -> Result<(), Error> {
   let Some(input) = input_for_chunk(audio) else {
@@ -633,6 +691,7 @@ pub fn transcription_recovery_status(thread_id: u64) -> Result<serde_json::Value
   let root = root().map_err(|e| e.to_string())?;
   let dir = root.join("transcription-queue-v1");
   let mut pending = 0;
+  let owner = active_owner().map_err(|e| e.to_string())?;
   if dir.exists() {
     for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
       let path = entry.map_err(|e| e.to_string())?.path();
@@ -641,7 +700,7 @@ pub fn transcription_recovery_status(thread_id: u64) -> Result<serde_json::Value
       }
       let capture = load(&path).map_err(|e| e.to_string())?;
       if capture.thread_id == thread_id
-        && capture.owner == std::env::var("KNAPSACK_USER_EMAIL").unwrap_or_default()
+        && capture.owner == owner
       {
         pending += usize::from(
           needs_projection(&capture)
@@ -658,13 +717,31 @@ pub fn transcription_recovery_status(thread_id: u64) -> Result<serde_json::Value
 }
 #[tauri::command]
 pub async fn resume_saved_transcription() -> Result<(), String> {
-  let owner = std::env::var("KNAPSACK_USER_EMAIL").unwrap_or_default();
+  let owner = active_owner().map_err(|e| e.to_string())?;
   super::transcribe::resume_pending_transcription(owner).await
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
+  #[test]
+  fn capture_owner_comes_only_from_unique_desktop_profile() {
+    let root = tempfile::tempdir().unwrap();
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch("CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, uuid TEXT);
+      INSERT INTO users (email, uuid) VALUES ('Coach@Example.test', 'desktop-a');").unwrap();
+    assert_eq!(owner_at(root.path(), &conn).unwrap(), "");
+    let profile = root.path().join("profile.dat");
+    fs::write(&profile, br#"{"KN_PROFILE":{"email":"coach@example.test","uuid":"desktop-a"}}"#).unwrap();
+    assert_eq!(owner_at(root.path(), &conn).unwrap(), "coach@example.test");
+    fs::write(&profile, br#"{"KN_PROFILE":{"email":"coach@example.test","uuid":"desktop-b"}}"#).unwrap();
+    assert!(owner_at(root.path(), &conn).is_err());
+    fs::write(&profile, br#"{"KN_PROFILE":{"email":"coach@example.test","uuid":"desktop-a"}}"#).unwrap();
+    conn.execute("INSERT INTO users (email, uuid) VALUES ('coach@example.test', 'desktop-b')", []).unwrap();
+    assert!(owner_at(root.path(), &conn).is_err());
+    fs::write(&profile, b"invalid").unwrap();
+    assert!(owner_at(root.path(), &conn).is_err());
+  }
   fn fixture() -> Capture {
     Capture {
       owner: "synthetic@example.test".into(),

@@ -28,3 +28,12 @@ export function shouldUseDirectMeetingContext(userText: string, chatId = ''): bo
       /\b(said|discussed|summary|summari[sz]e|recap|transcript|notes?|from|of)\b/.test(text)) return true
   return /\bmeeting\b/.test(text) && hasRetrievalIntent && hasHistoricalCue
 }
+
+/** A narrow read-only request, not permission to send or change anything. */
+export function isReadOnlyMeetingPrep(text: string): boolean {
+  const request = text.trim().toLowerCase()
+  if (/[\n;]/.test(request) || /\b(?:send|email|invite|reschedule|cancel|forward|post|share|delete|book)\b/.test(request)) return false
+  return /^(?:(?:can you |could you |please )?(?:prepare|prep|brief) me (?:for|on) |(?:help me |please )?(?:prepare|prep) for ).*\b(?:meeting|call|qbr)\b/.test(request)
+}
+
+export const MEETING_PREP_EXECUTION_GUIDANCE = 'The user already asked for the brief. Use the supplied calendar and read-only connected sources now. Match the meeting before looking up related evidence. Return a usable brief with the objective, recent developments, and concrete talking points; do not offer a menu of things you could check. If a source is unavailable, say what actually failed and give the best brief supported by the available evidence. Do not send or change anything.'

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { shouldUseDirectMeetingContext } from './meetingContextRouting'
+import { isReadOnlyMeetingPrep, shouldUseDirectMeetingContext } from './meetingContextRouting'
 
 describe('meeting context routing', () => {
   it.each([
@@ -37,5 +37,14 @@ describe('meeting context routing', () => {
 
   it('keeps unrelated actions in the meeting panel on the selected harness', () => {
     expect(shouldUseDirectMeetingContext('send the team a Slack message', 'meeting:123')).toBe(false)
+  })
+})
+
+describe('read-only meeting prep', () => {
+  it.each(['prepare me for my upcoming Uber meeting', 'Can you prep me for tomorrow’s call?', 'help me prepare for the QBR'])('matches %s', prompt => {
+    expect(isReadOnlyMeetingPrep(prompt)).toBe(true)
+  })
+  it.each(['prepare me for my Uber meeting and email the team', 'schedule a meeting', 'prepare me for my exam'])('does not redirect %s', prompt => {
+    expect(isReadOnlyMeetingPrep(prompt)).toBe(false)
   })
 })

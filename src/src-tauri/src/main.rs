@@ -30,6 +30,7 @@ mod llm;
 mod local_fs;
 mod mcp;
 mod memory;
+mod meeting_snapshots;
 mod notes_transcript;
 mod privacy_mode;
 mod privacy_references;
@@ -630,6 +631,7 @@ struct KSearchIndexingStatusResponse {
 
 #[derive(Clone)]
 struct RecordingState {
+  pub snapshot_profile: Arc<StdMutex<Option<String>>>,
   pub capture_gate: Arc<StdMutex<Option<Arc<audio::capture_lifecycle::CaptureGate>>>>,
   pub mic_thread: Arc<StdMutex<Option<TokioJoinHandle<()>>>>,
   pub output_thread: Arc<StdMutex<Option<TokioJoinHandle<()>>>>,
@@ -648,6 +650,7 @@ struct RecordingState {
 impl Default for RecordingState {
   fn default() -> Self {
     RecordingState {
+      snapshot_profile: Arc::new(StdMutex::new(None)),
       capture_gate: Arc::new(StdMutex::new(None)),
       mic_thread: Arc::new(StdMutex::new(None)),
       output_thread: Arc::new(StdMutex::new(None)),
@@ -2133,7 +2136,7 @@ async fn run_app() {
         WindowUrl::App("recording-indicator.html".into()),
       )
       .title("Recording")
-      .inner_size(64.0, 112.0)
+      .inner_size(64.0, if cfg!(target_os = "macos") { 146.0 } else { 112.0 })
       .resizable(false)
       .decorations(false)
       .always_on_top(true)
@@ -2154,7 +2157,7 @@ async fn run_app() {
         let screen_width_logical = screen_size.width as f64 / scale_factor;
         let screen_height_logical = screen_size.height as f64 / scale_factor;
         let indicator_width = 64.0_f64;
-        let indicator_height = 112.0_f64;
+        let indicator_height = if cfg!(target_os = "macos") { 146.0 } else { 112.0 };
         let monitor_origin = monitor.position();
         let indicator_x = monitor_origin.x as f64 + (screen_width_logical - indicator_width - 24.0) * scale_factor;
         let indicator_y = monitor_origin.y as f64 + ((screen_height_logical - indicator_height) / 2.0) * scale_factor;
@@ -2243,6 +2246,10 @@ async fn run_app() {
       spotlight::show_recording_indicator,
       spotlight::restore_recording_indicator,
       spotlight::hide_recording_indicator,
+      meeting_snapshots::take_meeting_snapshot,
+      meeting_snapshots::list_meeting_snapshots,
+      meeting_snapshots::read_meeting_snapshot,
+      meeting_snapshots::remove_meeting_snapshot,
       update_tray_menu,
       update_tray_title,
       kn_read_logs,

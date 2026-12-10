@@ -3687,9 +3687,24 @@ pub async fn agent_chat(
 ) -> Result<Value, String> {
   let t = resolve_token(token)?;
   let idem = next_agent_idempotency_key();
-  let params = build_agent_chat_params(message, attachments, session_key, &idem);
+  let mut params = build_agent_chat_params(message, attachments, session_key, &idem);
+  if crate::privacy_mode::is_local_only() {
+    // The privacy guard applies before preferences finish syncing. Do not let a
+    // request inherit an earlier hosted gateway or session model in that window.
+    pin_on_device_agent_model(&mut params, &resolve_default_model())?;
+  }
   // 5 minute timeout — LLM tool loops can take a while
   gateway_request_agent("agent", Some(params), &t, 300).await
+}
+
+fn pin_on_device_agent_model(params: &mut Value, route: &str) -> Result<(), String> {
+  let model = route.strip_prefix("ollama/").filter(|model| {
+    !model.is_empty() && !model.chars().any(char::is_whitespace) &&
+      !model.split(|ch| matches!(ch, ':' | '/' | '-')).any(|part| part.eq_ignore_ascii_case("cloud"))
+  }).ok_or_else(|| "On-device mode is on, but no local Ollama model is ready.".to_string())?;
+  params["provider"] = serde_json::json!("ollama");
+  params["model"] = serde_json::json!(model);
+  Ok(())
 }
 
 pub async fn steer_chat_session(session_key: &str, message: &str, idempotency_key: &str) -> Result<Value, String> {
@@ -4292,6 +4307,22 @@ mod tests {
       None,
       "DuckDuckGo should not be force-enabled as an implicit default"
     );
+  }
+
+  #[test]
+  fn on_device_agent_override_replaces_hosted_route_without_changing_session() {
+    let mut params = serde_json::json!({
+      "provider": "knapsack-local", "model": "default", "sessionKey": "test-session",
+    });
+    pin_on_device_agent_model(&mut params, "ollama/qwen3.5:35b").unwrap();
+    assert_eq!(params["provider"], "ollama");
+    assert_eq!(params["model"], "qwen3.5:35b");
+    assert_eq!(params["sessionKey"], "test-session");
+    for route in ["knapsack-local/default", "ollama/qwen3:cloud", "ollama/qwen3-cloud", "ollama/"] {
+      let before = params.clone();
+      assert!(pin_on_device_agent_model(&mut params, route).is_err(), "{route}");
+      assert_eq!(params, before);
+    }
   }
 
   // ── gateway WS scope completeness ──────────────────────────────────────

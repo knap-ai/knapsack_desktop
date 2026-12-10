@@ -432,7 +432,7 @@ fn get_bundle_id() -> String {
 /// kTCCServiceScreenCapture without requiring TCC database access or creating
 /// any audio taps.
 #[cfg(target_os = "macos")]
-fn check_screen_capture_via_cg_preflight() -> bool {
+pub(crate) fn check_screen_capture_via_cg_preflight() -> bool {
   extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
   }
@@ -454,7 +454,7 @@ fn check_screen_capture_via_cg_preflight() -> bool {
 /// if access hasn't been granted yet, and registers the current binary's code
 /// signature with TCC. Returns true if access was granted.
 #[cfg(target_os = "macos")]
-fn request_screen_capture_access() -> bool {
+pub(crate) fn request_screen_capture_access() -> bool {
   extern "C" {
     fn CGRequestScreenCaptureAccess() -> bool;
   }

@@ -1,5 +1,6 @@
 import { findSavedMeetingTemplate } from 'src/utils/meetingTemplateProvenance'
 import RecoveredCopy from './RecoveredCopy'
+import { MeetingSnapshots } from 'src/components/molecules/MeetingSnapshots'
 import { finalizedNotesHandoff } from './finalizedNotesHandoff'
 import { MeetingPeopleAddButton, useMeetingPeopleActions } from './MeetingPeopleActions'
 import { exactMeetingPeopleLocator } from 'src/api/meetingPeopleActions'
@@ -965,7 +966,7 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
       notesController.abort()
       if (initialLoadingTimerRef.current) clearTimeout(initialLoadingTimerRef.current)
     }
-  }, [thread.id, editor, isLLMLoading, synthesisState])
+  }, [thread.id, editor, isLLMLoading, synthesisState, userEmail, activeSpellingUser])
 
   useEffect(() => {
     closeTranscript()
@@ -1132,7 +1133,23 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
       const profileRevision = getProfileRevision()
       const editRevision = notesHydrationRevision.current
       const profile = await KNLocalStorage.getItem('KN_PROFILE')
-      if (!profile?.email || !profile.uuid || (userEmail && profile.email.toLowerCase() !== userEmail.toLowerCase())) throw new Error('This meeting account needs attention before saved notes can be read.')
+      if (!profile?.email || !profile.uuid || (userEmail && profile.email.toLowerCase() !== userEmail.toLowerCase())) {
+        const missingProfile = !profile?.email || !profile.uuid
+        const message = missingProfile
+          ? 'Sign in to Knapsack to load saved meeting notes.'
+          : 'Switch back to the account that opened this meeting, then retry loading notes.'
+        if (failClosed) throw new Error(message)
+        if (!signal?.aborted && activeNotesThreadIdRef.current === requestedThreadId &&
+            notesViewEpoch.current === viewEpoch && ticket === notesReadTicket.current &&
+            profileRevision === getProfileRevision()) {
+          // An upcoming calendar preview can open before Desktop sign-in.
+          // Do not replace the account-bound read with a less-scoped fallback.
+          const previewOnly = missingProfile && typeof meeting?.start === 'number' &&
+            meeting.start > Date.now() / 1000 && !thread.recorded && !thread.savedTranscript
+          setNotesReadError(previewOnly ? null : message)
+        }
+        return null
+      }
       const data = await getSavedMeetingNotes(requestedThreadId,{email:profile.email,uuid:profile.uuid})
       if (data.success !== true || !data.data || data.data.thread_id !== requestedThreadId || typeof data.data.exists !== 'boolean' || (data.data.exists ? typeof data.data.notes !== 'string' : data.data.notes !== null)) throw new Error('Saved notes could not be read.')
       const outcome=classifyMeetingNotesRead({
@@ -1477,10 +1494,11 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
       ? 'Writing your notes…'
       : synthesisPhase === 'reading-transcript'
         ? 'Reading the transcript…'
-        : 'Preparing your notes…'
+        : synthesisPhase === 'queued'
+          ? 'Waiting for AI to write your notes…'
+          : 'Preparing your notes…'
 
-  const [synthTimedOut, setSynthTimedOut] = useState(false)
-  const showNotesProcessing = !synthTimedOut && (isEndingMeetingState || isSynthesizing())
+  const showNotesProcessing = isEndingMeetingState || isSynthesizing()
 
   // The brief is most useful before and during the conversation. Once note
   // synthesis starts, make room for the live notes while leaving the drawer
@@ -1515,24 +1533,6 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
       window.removeEventListener(PROFILE_CHANGED_EVENT, invalidate)
     }
   }, [slackScope, eligibleSlackWarmup, thread.id, userEmail, meeting?.calendar_account_email])
-
-  useEffect(() => {
-    if (notesSynthesisActive && !synthTimedOut) {
-      // Safety timeout: if synthesizing takes more than 3 minutes, stop the spinner
-      const timeout = setTimeout(() => {
-        setSynthTimedOut(true)
-        handleErrorContact('Note generation is taking longer than expected. Your recording was saved — you can regenerate notes from the template menu.')
-      }, 3 * 60 * 1000)
-
-      return () => {
-        clearTimeout(timeout)
-      }
-    } else {
-      if (!notesSynthesisActive) {
-        setSynthTimedOut(false)
-      }
-    }
-  }, [notesSynthesisActive, synthTimedOut])
 
   const recordingStatusBadge = isMeetingRecording && (
     <span className="notetaker-note__meta-item notetaker-note__meta-item--recording">
@@ -2468,6 +2468,9 @@ Be direct, specific, and concise. No filler text.`
           />
           </div>
         )}
+
+        <MeetingSnapshots key={`${thread.id}:${userEmail || ''}:${getProfileRevision()}`}
+          threadId={thread.id} profileEmail={userEmail || ''} active={isMeetingRecording} />
 
         {/* Meeting prep: shown when notes are empty and not recording */}
         {!notesMarkdown.trim() &&
