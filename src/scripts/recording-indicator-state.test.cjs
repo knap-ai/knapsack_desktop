@@ -6,7 +6,7 @@ const vm = require('node:vm')
 let ts
 try { ts = require('typescript') } catch { ts = require('../src-tauri/resources/clawdbot/node_modules/typescript') }
 
-function mountIndicator(initialStatus) {
+function mountIndicator(initialStatus, { mac = false } = {}) {
   let status = initialStatus
   const values = [], effects = [], intervals = new Map(), calls = [], listeners = new Map()
   let cursor = 0, effectCursor = 0, intervalId = 0
@@ -33,7 +33,11 @@ function mountIndicator(initialStatus) {
     require(name) {
       if (name === 'react') return react
       if (name === 'react/jsx-runtime') return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) }
-      if (name === '@tauri-apps/api/tauri') return { invoke: async command => { calls.push(command) } }
+      if (name === '@tauri-apps/api/tauri') return { invoke: async (command, params) => {
+        calls.push(params ? [command, params.threadId] : command)
+        return command === 'take_meeting_snapshot' ? { id: 'synthetic' } : undefined
+      } }
+      if (name === 'src/components/molecules/MeetingSnapshots') return { SnapshotIcon: () => null, supportsMeetingSnapshots: () => mac }
       if (name === '@tauri-apps/api/event') return { listen: async (event, fn) => { listeners.set(event, fn); return () => listeners.delete(event) } }
       if (name === '@tauri-apps/api/window') return { appWindow: { startDragging() {} } }
       if (name === 'src/api/recording') return { isRecordingStatus: async () => status }
@@ -46,10 +50,10 @@ function mountIndicator(initialStatus) {
   return { calls, intervals, render, listeners, setStatus(next) { status = next } }
 }
 const flush = () => new Promise(resolve => setImmediate(resolve))
-function findButton(node) {
+function findButton(node, predicate = () => true) {
   if (!node || typeof node !== 'object') return undefined
-  if (node.type === 'button') return node
-  return [node.props?.children].flat(Infinity).map(findButton).find(Boolean)
+  if (node.type === 'button' && predicate(node)) return node
+  return [node.props?.children].flat(Infinity).map(child => findButton(child, predicate)).find(Boolean)
 }
 
 test('an idle backend dismisses a phantom indicator and never starts its timer', async () => {
@@ -138,4 +142,19 @@ test('native recording navigation recovers a missing or stale renderer item by t
   }
   const app = fs.readFileSync(path.join(__dirname, '../src/App.tsx'), 'utf8')
   assert.match(app, /await feedRef.current.handleClickRecording\(event.payload\?\.threadId\)/)
+})
+
+test('snapshot requires an active Mac meeting and forwards its exact thread', async () => {
+  const app = mountIndicator({ success: true, isRecording: true, threadId: 42 }, { mac: true })
+  const snapshotButton = node => findButton(node, button => button.props['aria-label']?.startsWith('Take meeting snapshot'))
+  assert.equal(snapshotButton(app.render()), undefined)
+  await flush()
+  let stopped = false
+  await snapshotButton(app.render()).props.onClick({ stopPropagation() { stopped = true } })
+  assert.equal(stopped, true)
+  assert.deepEqual(app.calls, [['take_meeting_snapshot', 42]])
+  assert.match(snapshotButton(app.render()).props['aria-label'], /snapshot saved/i)
+  app.setStatus({ success: true, isRecording: false, threadId: 42 })
+  await [...app.intervals.values()][0]()
+  assert.equal(snapshotButton(app.render()), undefined)
 })

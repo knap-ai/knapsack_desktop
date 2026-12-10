@@ -1102,10 +1102,13 @@ mod tests {
 
 /// Only receipts created by this version and belonging to this account are replayed.
 pub async fn resume_pending_transcription(owner: String) -> Result<(), String> {
+  if super::recovery::active_owner().map_err(|e| e.to_string())? != owner {
+    return Err("Account changed. Pending audio was preserved.".into());
+  }
   let jobs = super::recovery::pending(&owner).map_err(|error| error.to_string())?;
   let mut error = None;
   for (audio, transcript) in jobs {
-    if std::env::var("KNAPSACK_USER_EMAIL").unwrap_or_default() != owner {
+    if super::recovery::active_owner().map_err(|e| e.to_string())? != owner {
       return Err("Account changed. Pending audio was preserved.".into());
     }
     let _job = begin_transcription_job();

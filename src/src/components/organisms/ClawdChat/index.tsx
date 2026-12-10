@@ -10,7 +10,8 @@ import type { SharingBinding } from 'src/utils/accountConversationState'
 import { logError } from 'src/utils/errorHandling'
 import { localSystemVoice, getLocalSpeechStatus, transcribeLocalAudio } from 'src/utils/localSpeech'
 import { notificationDisplayText, notificationContextText, editedQueuedMessage } from 'src/utils/notificationReply'
-import { shouldUseDirectMeetingContext } from 'src/utils/meetingContextRouting'
+import { isReadOnlyMeetingPrep, MEETING_PREP_EXECUTION_GUIDANCE, shouldUseDirectMeetingContext } from 'src/utils/meetingContextRouting'
+import { readyLocalAiModel } from 'src/utils/localModelSetup'
 import { speechCandidates, transcribeWithFallback } from 'src/utils/speechTranscription'
 import SlackAdminSettings from './SlackAdminSettings'
 import ScheduledRuns from './ScheduledRuns'
@@ -5341,6 +5342,10 @@ export default function ClawdChat({ belowHeader, onNotesEditRequest, active = tr
     const voiceEnabledAtSend = localStorage.getItem(VOICE_MODE_STORAGE) === 'true'
     const privacyAtSend = privacyModeStatus()
     const privacyModeEnabledAtSend = privacyAtSend.enabled
+    const privacyBoundaryAtSend = privacyInferenceBoundary()?.id
+    // Verify the installed local route before gathering context or submitting an On-device turn.
+    const onDeviceChat = privacyAtSend.inference === 'local-only' && !sharedScopeRef.current &&
+      !chatId.startsWith('group-') && chatId !== 'onboarding-slack'
 
     // Cancel any pending "Run in Terminal" auto-follow-up since the user
     // (or another trigger) is already sending a message.
@@ -5432,9 +5437,9 @@ export default function ClawdChat({ belowHeader, onNotesEditRequest, active = tr
     // Provider synchronization writes the backend-confirmed selection to
     // localStorage before React state commits. Read that authoritative snapshot
     // after awaiting the refresh so an immediate send cannot use a stale render.
-    const providerAtSend =
+    const providerAtSend = onDeviceChat ? 'ollama' :
       (localStorage.getItem(ACTIVE_PROVIDER_STORAGE) as Provider | null) || confirmedProvider
-    const activeModelAtSend = (() => {
+    let activeModelAtSend = (() => {
       if (providerAtSend === 'knapsack') {
         return `knapsack/${localStorage.getItem(KNAPSACK_MODEL_STORAGE) || selectedKnapsackModel}`
       }
@@ -5464,7 +5469,7 @@ export default function ClawdChat({ belowHeader, onNotesEditRequest, active = tr
       inferenceSessionRef.current = nextInferenceSession(crypto.randomUUID(), Date.now())
       lastDispatchedInferenceRef.current = confirmedRoute
     }
-    const selectedModelForProvider = activeModelAtSend.includes('/')
+    let selectedModelForProvider = activeModelAtSend.includes('/')
       ? activeModelAtSend.split('/').slice(1).join('/')
       : ''
 
@@ -5800,6 +5805,22 @@ export default function ClawdChat({ belowHeader, onNotesEditRequest, active = tr
       abortControllerRef.current = controller
 
       try {
+        const localRouteStillCurrent = () => !onDeviceChat || (
+          !privacyModeIsChanging() && privacyModeStatus().inference === 'local-only' &&
+          privacyInferenceBoundary()?.id === privacyBoundaryAtSend
+        )
+        if (onDeviceChat) {
+          const model = await readyLocalAiModel()
+          if (!localRouteStillCurrent() || controller.signal.aborted ||
+              executionEpoch !== sharedChatEpoch.current) return
+          if (!model) {
+            pushAssistant('On-device mode is on, but its local Ollama model isn’t ready. Start Ollama or finish setting up your local model in Settings, then resend. Nothing was sent for inference.')
+            return
+          }
+          selectedModelForProvider = model
+          activeModelAtSend = `ollama/${model}`
+        }
+
         // Get the current tone's system prompt addition
         const currentTone = TONE_OPTIONS.find(t => t.id === selectedToneAtSend)
         const tonePrompt = currentTone?.systemPromptAddition || ''
@@ -5810,6 +5831,7 @@ export default function ClawdChat({ belowHeader, onNotesEditRequest, active = tr
         const isBuildWebsitePrompt = text === BUILD_WEBSITE_PROMPT
         let actualText = text
         const nativeRequest = nativeContextRequest(text, msgs)
+        const meetingPrep = isReadOnlyMeetingPrep(visibleText)
         let usedNativeEmailCalendarContext = false
         let usedNativeConnectedData = false
 
@@ -5852,6 +5874,8 @@ ${context.text}`
             console.warn('[ClawdChat] Failed to pre-fetch native email/calendar context:', err)
           }
         }
+
+        if (meetingPrep) actualText = `${actualText}\n\n${MEETING_PREP_EXECUTION_GUIDANCE}`
 
         const driveUrls = linkedDriveUrls(text, msgs)
         if (driveUrls.length) {
@@ -5952,6 +5976,7 @@ ${actualText}`
         const requestBody: Record<string, any> = {
           provider: providerAtSend,
           model: selectedModelForProvider,
+          ...(onDeviceChat ? { disableFallback: true } : {}),
           text: actualText || 'Please analyze the attached files.',
           sessionId: chatSession,
           seedHistory: buildChatSeedHistory(seedMessages),
@@ -5990,7 +6015,7 @@ ${actualText}`
         // selected member independently and synthesize their contributions.
         const requiresHarness = chatId.startsWith('group-') || chatId === 'onboarding-slack'
         let useDirectChat = !requiresHarness && (
-          (isSmartPrompt && usedNativeEmailCalendarContext) ||
+          (!onDeviceChat && meetingPrep) || (isSmartPrompt && usedNativeEmailCalendarContext) ||
           shouldUseDirectMeetingContext(visibleText, chatId)
         )
 
@@ -6008,6 +6033,7 @@ ${actualText}`
               : controller.signal)
           : controller.signal
         try {
+          if (!localRouteStillCurrent()) return
           const agentRes = await fetch(apiUrl('/api/clawd/agent-chat'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -6023,6 +6049,7 @@ ${actualText}`
               sessionId: chatSession,
               seedHistory: requestBody.seedHistory,
               noFallback: requiresHarness,
+              ...(onDeviceChat ? { disableFallback: true } : {}),
               ...(requiresHarness && agentTeamMembers && agentTeamMembers.length >= 2 && {
                 teamMembers: agentTeamMembers,
               }),
@@ -6201,6 +6228,7 @@ ${actualText}`
         for (let attempt = 0; attempt < maxRetries; attempt++) {
           try {
             if (executionEpoch !== sharedChatEpoch.current || controller.signal.aborted) throw new DOMException('Conversation changed', 'AbortError')
+            if (!localRouteStillCurrent()) return
             const res = await fetch(apiUrl('/api/clawd/chat'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },

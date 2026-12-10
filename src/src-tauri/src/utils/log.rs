@@ -18,7 +18,7 @@ use crate::error::Error;
 use serde_json::Value;
 use std::fs;
 
-fn get_user_uuid_from_profile() -> Option<(String, String)> {
+pub(crate) fn get_user_uuid_from_profile() -> Option<(String, String)> {
   let home_dir = dirs::home_dir()?;
   let profile_path = home_dir.join(".knapsack").join("profile.dat");
 

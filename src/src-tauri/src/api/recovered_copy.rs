@@ -551,6 +551,99 @@ mod tests {
     c.execute_batch("CREATE TABLE users(id INTEGER,uuid TEXT,email TEXT);INSERT INTO users VALUES(1,'A','a@example.invalid'),(2,'B','b@example.invalid');CREATE TABLE automation_runs(thread_id INTEGER,user_id INTEGER);INSERT INTO automation_runs VALUES(10,1),(20,2);CREATE TABLE threads(id INTEGER,thread_type TEXT);INSERT INTO threads VALUES(10,'MEETING NOTES'),(20,'MEETING NOTES');CREATE TABLE messages(thread_id INTEGER,user_id INTEGER);CREATE TABLE transcripts(id INTEGER,thread_id INTEGER,filename TEXT);INSERT INTO transcripts VALUES(3,10,'synthetic.txt');").unwrap();
     Fixture { home, c }
   }
+  const CAPTURE_TRANSCRIPT: &str = "e73c24da-9802-4fc7-af14-ca989c81422e";
+  const CAPTURE_INPUT: &str = "10_input_483163fb-4a21-4ba0-b241-eda46e530551";
+  fn capture_fixture() -> Fixture {
+    let f = fixture();
+    f.c.execute("DELETE FROM automation_runs WHERE thread_id=10", []).unwrap();
+    f.c.execute("UPDATE transcripts SET filename=?1 WHERE thread_id=10", [CAPTURE_TRANSCRIPT]).unwrap();
+    let root = f.home.path().join(".knapsack");
+    let queue = root.join("transcription-queue-v1");
+    let text = "Sandbox transcript from a manual recording.";
+    std::fs::create_dir(&queue).unwrap();
+    std::fs::write(root.join("transcripts").join(CAPTURE_TRANSCRIPT), text).unwrap();
+    std::fs::write(queue.join("10_projection.json"), serde_json::to_vec(&serde_json::json!({
+      "owner": "a@example.invalid", "target": CAPTURE_TRANSCRIPT,
+      "base": "", "projected": text, "pending_desired": null, "captures": [CAPTURE_INPUT]
+    })).unwrap()).unwrap();
+    std::fs::write(queue.join(format!("{CAPTURE_INPUT}.json")), serde_json::to_vec(&serde_json::json!({
+      "owner": "a@example.invalid", "target": CAPTURE_TRANSCRIPT, "base": "",
+      "thread_id": 10, "input": CAPTURE_INPUT, "stopped": true
+    })).unwrap()).unwrap();
+    f
+  }
+  #[test]
+  fn manual_recording_recovery_uses_finalized_capture_and_preserves_originals() {
+    let f = capture_fixture();
+    let root = f.home.path().join(".knapsack");
+    let original_transcript = std::fs::read(root.join("transcripts").join(CAPTURE_TRANSCRIPT)).unwrap();
+    let original_notes = std::fs::read(root.join("notes/10")).unwrap();
+    assert!(list(f.home.path(), &f.c, 10, "A", "a@example.invalid").unwrap().is_empty());
+    let request = input(&f);
+    let receipt = save(f.home.path(), &f.c, &request).unwrap();
+    assert!(receipt.desktop_only);
+    assert_eq!(list(f.home.path(), &f.c, 10, "A", "a@example.invalid").unwrap().len(), 1);
+    assert_eq!(std::fs::read(root.join("notes/10")).unwrap(), original_notes);
+    assert_eq!(std::fs::read(root.join("transcripts").join(CAPTURE_TRANSCRIPT)).unwrap(), original_transcript);
+  }
+  #[test]
+  fn manual_recording_proof_supports_multiple_captures_and_rechecks_before_save() {
+    let f = capture_fixture();
+    let queue = f.home.path().join(".knapsack/transcription-queue-v1");
+    let second = "10_input_598f6166-7692-4c37-ac12-266909ece172";
+    let projection = queue.join("10_projection.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&projection).unwrap()).unwrap();
+    record["captures"] = serde_json::json!([CAPTURE_INPUT, second]);
+    std::fs::write(&projection, serde_json::to_vec(&record).unwrap()).unwrap();
+    let path = queue.join(format!("{second}.json"));
+    let mut receipt = serde_json::json!({
+      "owner": "a@example.invalid", "target": CAPTURE_TRANSCRIPT, "base": "Prior same-account segment",
+      "thread_id": 10, "input": second, "stopped": true
+    });
+    std::fs::write(&path, serde_json::to_vec(&receipt).unwrap()).unwrap();
+    let request = input(&f);
+    receipt["owner"] = serde_json::json!("b@example.invalid");
+    std::fs::write(&path, serde_json::to_vec(&receipt).unwrap()).unwrap();
+    assert!(matches!(save(f.home.path(), &f.c, &request), Err(Error::Owner)));
+    assert!(!f.home.path().join(".knapsack/desktop-recovered-copies").exists());
+  }
+  #[test]
+  fn manual_recording_proof_rejects_conflicting_rows_and_ambiguous_identity() {
+    for sql in [
+      "INSERT INTO automation_runs VALUES(10,2)",
+      "INSERT INTO messages VALUES(10,2)",
+      "INSERT INTO users VALUES(3,'C','a@example.invalid')",
+      "UPDATE threads SET thread_type='CHAT' WHERE id=10",
+      "INSERT INTO transcripts SELECT 4,20,filename FROM transcripts WHERE thread_id=10",
+    ] {
+      let f = capture_fixture();
+      f.c.execute_batch(sql).unwrap();
+      assert!(matches!(list(f.home.path(), &f.c, 10, "A", "a@example.invalid"), Err(Error::Owner)), "{sql}");
+    }
+    let f = capture_fixture();
+    assert!(matches!(list(f.home.path(), &f.c, 10, "B", "b@example.invalid"), Err(Error::Owner)));
+  }
+  #[test]
+  fn manual_recording_proof_rejects_incomplete_or_changed_sources() {
+    for (file, key, value) in [
+      ("10_projection.json".to_string(), "owner", serde_json::json!("b@example.invalid")),
+      ("10_projection.json".to_string(), "base", serde_json::json!("unattributed text")),
+      ("10_projection.json".to_string(), "pending_desired", serde_json::json!("pending")),
+      ("10_projection.json".to_string(), "projected", serde_json::json!("different text")),
+      (format!("{CAPTURE_INPUT}.json"), "thread_id", serde_json::json!(20)),
+      (format!("{CAPTURE_INPUT}.json"), "stopped", serde_json::json!(false)),
+    ] {
+      let f = capture_fixture();
+      let path = f.home.path().join(".knapsack/transcription-queue-v1").join(file);
+      let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+      record[key] = value;
+      std::fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
+      assert!(matches!(prepare(f.home.path(), &f.c, 10, "A", "a@example.invalid"), Err(Error::Owner)), "{key}");
+    }
+    let f = capture_fixture();
+    std::fs::remove_file(f.home.path().join(".knapsack/transcription-queue-v1").join(format!("{CAPTURE_INPUT}.json"))).unwrap();
+    assert!(matches!(prepare(f.home.path(), &f.c, 10, "A", "a@example.invalid"), Err(Error::Owner)));
+  }
   fn input(f: &Fixture) -> Save {
     let p = prepare(f.home.path(), &f.c, 10, "A", "a@example.invalid").unwrap();
     Save{request_id:uuid::Uuid::new_v4().to_string(),thread_id:10,expected_uuid:"A".into(),expected_email:"a@example.invalid".into(),snapshot:p.snapshot,body:"Review: CSV test Friday; Riley prepares sample. Priority: reconcile totals. Open: demo owner?".into(),draft_manual:"Unsaved manual draft stays intact\n".into()}

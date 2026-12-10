@@ -26,6 +26,7 @@ import { PROFILE_KEY } from './auth/useAuth'
 
 type LLMParams = {
   diagnosticKind?: 'notes' | 'completion'
+  onCompletionStart?: () => void
   signal?: AbortSignal
   prompt: string
   semanticSearchQuery: string
@@ -43,7 +44,7 @@ interface IMeetingSynthesis {
   content: string
   isLLMLoading: boolean
   streamingMarkdown: string
-  synthesisPhase: 'idle' | 'reading-transcript' | 'writing' | 'saving'
+  synthesisPhase: 'idle' | 'reading-transcript' | 'queued' | 'writing' | 'saving'
   error: Error | null
   errorThreadId: number | null
   synthesizeContent: (
@@ -256,11 +257,15 @@ Use explicit transcript evidence to identify speakers. The roster alone does not
           const identityRules = startingProfile?.name !== undefined || startingProfile?.email !== undefined ? meetingSpeakerIdentityPrompt({name:startingProfile.name,email:startingProfile.email}) : speakerIdentityRules
           const notesSynthesisPrompt = await customizeNotesSynthesisPrompt(meeting, identityRules) + spellingContext(transcript.content + '\n' + userNotes, readCorrections(profile?.uuid || ''))
 
-          generation.check()
-          setSynthesisPhase('writing')
+          generation.enterQueue()
+          setSynthesisPhase('queued')
           await new Promise<void>((resolve, reject) => {
             addToLLMQueue({
               diagnosticKind: 'notes',
+              onCompletionStart: () => {
+                generation.startWriting()
+                if (current()) setSynthesisPhase('writing')
+              },
               signal: generation.signal,
               prompt: notesSynthesisPrompt,
               semanticSearchQuery: '',
@@ -290,6 +295,7 @@ Use explicit transcript evidence to identify speakers. The roster alone does not
                     setRetryPreview({threadId,markdown:normalizedResponse,identity:displayIdentity,profileRevision:frameProfileRevision,bindingRevision:frameBindingRevision})
                     setIsLLMLoading(false);setSynthesisPhase('idle');resolve();return response
                   }
+                  generation.startSaving()
                   setStreamingMarkdown(normalizedResponse);setSynthesisPhase('saving')
                   await saveNotes(threadId, normalizedResponse, generation)
                   generation.check()

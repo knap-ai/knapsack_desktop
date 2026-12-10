@@ -19,5 +19,5 @@ tempfile="=3.10.1"
 `);
  const env={...process.env};delete env.KNAP_COPY_FIXTURE_RESTART;delete env.KNAP_COPY_FIXTURE_SAVE;
  const run=spawnSync(process.env.CARGO||'cargo',['test','--offline','--manifest-path',path.join(scratch,'Cargo.toml'),'--','--test-threads=1'],{env,encoding:'utf8',timeout:120000,maxBuffer:4*1024*1024});process.stdout.write(run.stdout||'');if(run.error||run.status!==0){process.stderr.write(run.stderr||'');throw Error('Recovered copy core failed: '+(run.error?.code||run.status))}
- const summary=/test result: ok\. (\d+) passed; 0 failed; 0 ignored; 0 measured; 0 filtered out/.exec(run.stdout);if(!summary||Number(summary[1])!==(process.platform==='win32'?12:13))throw Error('Incomplete copy coverage');
+ const summary=/test result: ok\. (\d+) passed; 0 failed; 0 ignored; 0 measured; 0 filtered out/.exec(run.stdout);if(!summary||Number(summary[1])!==(process.platform==='win32'?16:17))throw Error('Incomplete copy coverage');
 }finally{fs.rmSync(scratch,{recursive:true,force:true})}

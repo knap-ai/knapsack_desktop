@@ -1,7 +1,7 @@
 import { confirmRecordingAttempt } from 'src/utils/recordingAttempt'
 import { canAutomaticallyRecord } from './utils/autoRecordPreference'
 import { openCalendarMeetingLink } from 'src/utils/calendarMeetingLink'
-import { waitForAbort } from './utils/notesGeneration'
+import { enqueueCompletion, nextCompletion, waitForAbort } from './utils/notesGeneration'
 import { getProfileRevision } from './utils/profileScope'
 import { readCompletionStream } from 'src/utils/completionStream'
 import { createDiagnostic, diagnosticNow, emitDiagnostic, type Diagnostic, type DiagnosticKind } from 'src/utils/diagnostics'
@@ -221,6 +221,7 @@ export type LLMParams = {
   semanticSearchQuery?: string
   documents: number[]
   additionalDocuments?: { title: string; content: string }[]
+  onCompletionStart?: () => void
   messageStreamCallback?: (message: string) => void
   messageFinishCallback?: (message: string) => void
   errorCallback?: (error: Error) => void
@@ -474,7 +475,7 @@ function App() {
     const diagnostic = createDiagnostic(item.diagnosticKind)
     setLLMQueue(prevState => ({
       ...prevState,
-      items: [{ ...item, diagnostic }, ...prevState.items],
+      items: enqueueCompletion(prevState.items, { ...item, diagnostic }),
     }))
   }, [])
 
@@ -484,6 +485,7 @@ function App() {
       semanticSearchQuery,
       documents,
       additionalDocuments,
+      onCompletionStart,
       messageStreamCallback,
       messageFinishCallback,
       errorCallback,
@@ -515,6 +517,7 @@ function App() {
       }
       KNAnalytics.trackEvent('chatMessagesAskBot', { threadId: threadId })
       try {
+        onCompletionStart?.()
         diagnosticRequestStart = diagnosticNow()
         diagnosticRequestPending = true
         emitDiagnostic(diagnostic, 'request', 'started', diagnosticRequestStart)
@@ -600,11 +603,17 @@ function App() {
       return
     }
 
-    const head = LLMQueue.items[0]
+    const head = nextCompletion(LLMQueue.items)
+    if (!head) {
+      setLLMQueue(prevState => ({
+        ...prevState, items: prevState.items.filter(item => !item.signal?.aborted),
+      }))
+      return
+    }
 
     setLLMQueue(prevState => ({
       isProcessing: true,
-      items: prevState.items.slice(1),
+      items: prevState.items.filter(item => item !== head && !item.signal?.aborted),
     }))
 
     chatMessagesAskBot(head).finally(() =>
