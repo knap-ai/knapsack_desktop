@@ -5,7 +5,8 @@ import {
   confirmedSlackDestination,
   freshSlackSuggestion,
   slackSuggestionScope,
-  warmSlackSuggestion,
+  pickerSlackWorkspaces,
+  pickerSlackChannels,
   type WarmSlackNotesSuggestion,
   rememberConfirmedSlackDestination,
   sendSlackNotes,
@@ -92,16 +93,14 @@ export default function SlackNotesShare({ threadId, userEmail, calendarAccountEm
       abort.abort()
       setDiscovering(false)
       setError('Slack took too long to list workspaces. Retry, or copy your notes.')
-    }, 15_000)
+    }, 27_000)
     root.current?.focus()
     setDiscovering(true)
     const load = async () => {
-      const fromWarm = (inventoryAttempt === 0 ? freshSlackSuggestion(warmSuggestion, scope) : undefined) ??
-        (reusePreflight && inventoryAttempt === 0 ? await warmSlackSuggestion(threadId, userEmail, calendarAccountEmail) : undefined)
-      if (!currentInventory()) return
-      const initial = freshSlackSuggestion(fromWarm, scope)
+      const initial = inventoryAttempt === 0 ? freshSlackSuggestion(warmSuggestion, scope) : undefined
       warmed.current = initial
-      const data = initial?.inventory ?? await slackNotesWorkspaces(abort.signal)
+      const data = initial?.inventory ?? await (reusePreflight && userEmail
+        ? pickerSlackWorkspaces(userEmail, inventoryAttempt > 0) : slackNotesWorkspaces(abort.signal))
       if (!currentInventory()) return
       const saved = initial?.destination ?? await confirmedSlackDestination(data.owner, calendarAccountEmail)
       if (!currentInventory()) return
@@ -150,7 +149,7 @@ export default function SlackNotesShare({ threadId, userEmail, calendarAccountEm
       if (!current(token)) return
       setChannelLoading(false)
       setChannelError('Slack took too long to list channels. Retry, or copy your notes.')
-    }, 15_000)
+    }, 27_000)
     setChannelLoading(true)
     const initial = freshSlackSuggestion(warmed.current, scope)
     const useWarm = initial && channelAttempt === 0 && suggested.current &&
@@ -158,7 +157,9 @@ export default function SlackNotesShare({ threadId, userEmail, calendarAccountEm
       initial.destination.teamId === workspace.teamId ? initial : undefined
     usingWarmList.current = !!useWarm
     const list = useWarm ? Promise.resolve(useWarm.listed)
-      : slackNotesChannels({ owner, accountId: workspace.accountId, teamId: workspace.teamId }, abort.signal)
+      : reusePreflight && userEmail
+        ? pickerSlackChannels(userEmail, { owner, accountId: workspace.accountId, teamId: workspace.teamId }, channelAttempt > 0)
+        : slackNotesChannels({ owner, accountId: workspace.accountId, teamId: workspace.teamId }, abort.signal)
     list.then(data => {
         if (abort.signal.aborted || !current(token)) return
         setChannels(data.channels)
@@ -181,7 +182,7 @@ export default function SlackNotesShare({ threadId, userEmail, calendarAccountEm
         if (current(token) && !abort.signal.aborted) setChannelLoading(false)
       })
     return () => { clearTimeout(deadline); abort.abort(); epoch.current++ }
-  }, [owner, workspace?.accountId, workspace?.teamId, scope, channelAttempt])
+  }, [owner, workspace?.accountId, workspace?.teamId, scope, channelAttempt, reusePreflight, userEmail])
   const choose = (id: string) => {
     suggested.current = undefined
     setSelected(id)
