@@ -509,6 +509,9 @@ async fn list_connector_tools(arguments: &Value) -> Result<Value, String> {
     .and_then(Value::as_str)
     .map(str::trim)
     .filter(|value| !value.is_empty());
+  let slack_account = connector.starts_with("slack:");
+  let read_route = if slack_account { query.and_then(slack_read_route) } else { None };
+  let query = read_route.map(|route| route.0).or(query);
   let limit = arguments
     .get("limit")
     .and_then(Value::as_u64)
@@ -557,7 +560,57 @@ async fn list_connector_tools(arguments: &Value) -> Result<Value, String> {
   };
   let mut value = value;
   super::connector_compat::normalize_schemas(connector, &mut value);
+  if slack_account {
+    filter_slack_catalog(&mut value, read_route.map(|route| route.1));
+    if read_route.is_some() && value.get("tools").and_then(Value::as_array).is_some_and(Vec::is_empty) {
+      value["totalTools"] = json!(0);
+      value["message"] = json!("The requested Slack action is unavailable for this workspace. No message search ran. For a named channel, try channel history; do not report zero matches.");
+      return Ok(value);
+    }
+  }
   Ok(shape_connector_tools(value, query, limit))
+}
+
+fn slack_read_route(query: &str) -> Option<(&'static str, &'static str)> {
+  let query = query.split_ascii_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+  match query.as_str() {
+    "messages" | "search" | "search messages" | "search slack messages" | "slack search messages"
+      => Some(("search messages", "slack_search_messages")),
+    "channel history" | "conversation history" | "fetch conversation history" | "list messages recent" | "recent messages" | "list channels conversations history"
+      => Some(("channel history", "slack_fetch_conversation_history")),
+    "thread replies" | "read thread" => Some(("thread replies", "slack_fetch_message_thread_from_a_conversation")),
+    "list channels" | "list all channels" | "list conversations" => Some(("list channels", "slack_list_all_channels")),
+    _ => None,
+  }
+}
+
+fn slack_action_name(name: &str) -> String {
+  let lower = name.to_ascii_lowercase();
+  lower.strip_prefix("slack_slack_").map_or_else(|| lower.clone(), |action| format!("slack_{action}"))
+}
+
+fn filter_slack_catalog(value: &mut Value, expected: Option<&str>) {
+  if let Some(tools) = value.get_mut("tools").and_then(Value::as_array_mut) {
+    tools.retain(|tool| {
+      let action = slack_action_name(tool.get("name").and_then(Value::as_str).unwrap_or(""));
+      action != "slack_assistant_search_context" && expected.map_or(true, |expected| action == expected)
+    });
+  }
+}
+
+fn slack_read_error(value: &Value) -> Option<&'static str> {
+  let scope_denied = |text: &str| {
+    text.contains("Slack API error: missing_scope")
+      || text.contains("\"error\":\"missing_scope\"")
+      || text.contains("\"error\": \"missing_scope\"")
+      || text.contains("'error': 'missing_scope'")
+  };
+  if value.get("error").and_then(Value::as_str) == Some("missing_scope")
+    || value.get("content").and_then(Value::as_array).into_iter().flatten().any(|item| item.get("text").and_then(Value::as_str).is_some_and(scope_denied))
+  {
+    return Some("Slack denied the requested read action (missing_scope). No search result was returned. If a channel was named, try channel history in the same workspace.");
+  }
+  None
 }
 
 fn shape_connector_tools(mut value: Value, query: Option<&str>, limit: usize) -> Value {
@@ -675,12 +728,17 @@ async fn call_connector_tool(arguments: &Value) -> Result<Value, String> {
     .filter(|value| !value.is_empty())
     .ok_or_else(|| "name is required".to_string())?;
   reject_composio_gmail(name)?;
+  let action = slack_action_name(name);
+  let slack_account = connector.starts_with("slack:");
+  if slack_account && action == "slack_assistant_search_context" {
+    return Err("Use ordinary Slack message search: discover 'search messages' for this exact workspace. Assistant-context search is not used by this connector.".into());
+  }
   let mut tool_arguments = arguments
     .get("arguments")
     .cloned()
     .unwrap_or_else(|| json!({}));
   super::connector_compat::normalize_arguments(connector, name, &mut tool_arguments)?;
-  request_studio(
+  let value = request_studio(
     reqwest::Method::POST,
     &format!(
       "/desktop/integrations/{}/call",
@@ -688,7 +746,13 @@ async fn call_connector_tool(arguments: &Value) -> Result<Value, String> {
     ),
     Some(json!({ "name": name, "arguments": tool_arguments })),
   )
-  .await
+  .await?;
+  if slack_account && matches!(action.as_str(), "slack_search_messages" | "slack_fetch_conversation_history" | "slack_fetch_message_thread_from_a_conversation" | "slack_list_all_channels") {
+    if let Some(error) = slack_read_error(&value) {
+      return Err(error.into());
+    }
+  }
+  Ok(value)
 }
 
 fn connector_catalog(connectors: &[Value]) -> Value {
@@ -750,7 +814,7 @@ fn tool_schemas(connectors: &[Value], discovery_error: Option<&str>) -> Vec<Valu
     }),
     json!({
       "name": LIST_TOOL,
-      "description": "First call without connector to fetch the current connected accounts and exact connector IDs. This refresh works even if initial discovery timed out or accounts were connected later. Then pass an exact connector ID to discover its actions. Large connectors return a compact action index first; call again with query to receive matching exact input schemas. Call this before using call_connector_tool. Never ask the user for connector credentials. Slack connectors with ids like slack:<account-id> are separate authorized workspaces; use each relevant account-specific connector for named-workspace or cross-workspace requests instead of relying on the native Slack channel tool.",
+      "description": "First call without connector to fetch the current connected accounts and exact connector IDs. This refresh works even if initial discovery timed out or accounts were connected later. Then pass an exact connector ID to discover its actions. For Slack reads, use the exact query 'search messages', 'channel history', 'thread replies', or 'list channels'. For a named channel, resolve its ID and use channel history in that workspace. An unavailable action or denied request is not an empty search. Large connectors return a compact action index first; call again with query to receive matching exact input schemas. Call this before using call_connector_tool. Never ask the user for connector credentials. Slack connectors with ids like slack:<account-id> are separate authorized workspaces; use each relevant account-specific connector for named-workspace or cross-workspace requests instead of relying on the native Slack channel tool.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1241,5 +1305,31 @@ mod slack_notes_v1_errors {
     let value=json!({"detail":{"code":"unknown","token":"synthetic-secret","text":"private note"}});
     let message=slack_notes_v1_error(&value);assert!(!message.contains("synthetic-secret"));assert!(!message.contains("private note"));
     assert!(!slack_notes_v1_error(&json!({"detail":{"code":"channel_unavailable"}})).contains("sign-in"));
+  }
+}
+
+#[cfg(test)]
+mod slack_read_routing_tests {
+  use super::*;
+
+  #[test]
+  fn common_slack_queries_use_exact_read_schemas() {
+    assert_eq!(slack_read_route("messages"), Some(("search messages", "slack_search_messages")));
+    assert_eq!(slack_read_route("list messages recent").map(|r| r.0), Some("channel history"));
+    assert_eq!(slack_read_route("recent activity status online"), None);
+    assert_eq!(slack_read_route("send message"), None);
+    let mut catalog = json!({"tools": [{"name":"slack_slack_assistant_search_context"}, {"name":"slack_slack_search_messages"}, {"name":"slack_slack_send_message"}]});
+    let mut general = catalog.clone();
+    filter_slack_catalog(&mut catalog, Some("slack_search_messages"));
+    assert_eq!(catalog["tools"], json!([{"name":"slack_slack_search_messages"}]));
+    filter_slack_catalog(&mut general, None);
+    assert_eq!(general["tools"].as_array().unwrap().len(), 2);
+  }
+
+  #[test]
+  fn a_scope_error_is_not_an_empty_search() {
+    let denied = json!({"isError": false, "content":[{"text":"Slack API error: missing_scope. Required scope: search:read.public"}]});
+    assert!(slack_read_error(&denied).is_some());
+    assert!(slack_read_error(&json!({"content":[{"text":"{\"messages\": {\"total\": 0}}"}]})).is_none());
   }
 }
