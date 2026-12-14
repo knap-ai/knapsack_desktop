@@ -600,10 +600,23 @@ fn filter_slack_catalog(value: &mut Value, expected: Option<&str>) {
 
 fn slack_read_error(value: &Value) -> Option<&'static str> {
   let scope_denied = |text: &str| {
-    text.contains("Slack API error: missing_scope")
-      || text.contains("\"error\":\"missing_scope\"")
-      || text.contains("\"error\": \"missing_scope\"")
-      || text.contains("'error': 'missing_scope'")
+    let text = text.trim();
+    if text.starts_with("Slack API error: missing_scope") {
+      return true;
+    }
+    let denied = |body: &Value| {
+      (body.get("successful").and_then(Value::as_bool) == Some(false)
+        || body.get("ok").and_then(Value::as_bool) == Some(false))
+        && ["error", "message"].into_iter().any(|key| body.get(key).and_then(Value::as_str).is_some_and(|error| error == "missing_scope" || error.starts_with("Slack API error: missing_scope")))
+    };
+    if let Ok(payload) = serde_json::from_str::<Value>(text) {
+      return denied(&payload)
+        || payload.get("data").is_some_and(denied);
+    }
+    // Some legacy Studio responses stringify a Python dictionary before
+    // wrapping it in MCP text. Match only the provider's failure envelope.
+    text.starts_with("{") && text.contains("'successful': False")
+      && (text.contains("'error': 'missing_scope'") || text.contains("'error': 'Slack API error: missing_scope"))
   };
   if value.get("error").and_then(Value::as_str) == Some("missing_scope")
     || value.get("content").and_then(Value::as_array).into_iter().flatten().any(|item| item.get("text").and_then(Value::as_str).is_some_and(scope_denied))
