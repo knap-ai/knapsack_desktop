@@ -60,7 +60,7 @@ import { startCalendarRecordingAction } from 'src/utils/calendarMeetingLink'
 import CalendarMeetingLink from 'src/components/molecules/CalendarMeetingLink'
 import { shouldSaveTranscript } from 'src/utils/settings'
 import { copyMeetingNotesForSlack } from 'src/utils/slackMeetingNotes'
-import { freshSlackSuggestion, SLACK_SUGGESTION_TTL, slackSuggestionScope, warmSlackSuggestion, type WarmSlackNotesSuggestion } from 'src/api/slackNotes'
+import { preloadSlackPicker, freshSlackSuggestion, SLACK_SUGGESTION_TTL, slackSuggestionScope, warmSlackSuggestion, type WarmSlackNotesSuggestion } from 'src/api/slackNotes'
 import SlackNotesShare from 'src/components/molecules/SlackNotesShare'
 import {
   INTERNAL_MEETING,
@@ -1521,6 +1521,7 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
     setWarmSlackDestination(undefined)
     window.addEventListener(PROFILE_CHANGED_EVENT, invalidate)
     if (eligibleSlackWarmup) {
+      if (userEmail) void preloadSlackPicker(userEmail).catch(() => { /* Picker can retry interactively. */ })
       void warmSlackSuggestion(thread.id, userEmail, meeting?.calendar_account_email).then(value => {
         if (!active || !freshSlackSuggestion(value, slackScope)) return
         setWarmSlackDestination(value)
