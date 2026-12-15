@@ -307,34 +307,44 @@ export default function RecoveredCopy({
       setStatus('Previous copy restored as a new Desktop-only version. Originals unchanged.')
     })
   const value = copies.find(v => v.version === selected)
+  const control = 'inline-flex min-h-8 items-center gap-1.5 rounded-md border border-current/15 px-2.5 py-1.5 text-xs font-medium hover:bg-current/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50'
   return (
-    <section aria-label="Desktop recovered notes" className={open ? "my-2 text-sm" : "text-xs"}>
+    <section aria-label="Desktop recovered notes" aria-busy={busy} className={open ? "my-1 w-full min-w-0 max-w-xl rounded-xl border border-current/10 p-3 text-sm" : "text-xs"}>
       <button
         type="button"
         disabled={busy || disabled}
         aria-expanded={open}
+        className={control}
         onClick={() => (open ? setOpen(false) : void load())}
       >
+        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12a9 9 0 1 1 2.6 6.4M3 5v7h7m2-5v5l3 2" /></svg>
         {open ? 'Hide recovery options' : 'Recovery options'}
       </button>
       {open && (
         <>
-          <p>
-            {missingSavedNotes ? 'Use a separate copy if Retry notes does not work. ' : ''}Original notes and transcript stay unchanged;
-            these copies do not replace shared or iOS notes. Preview uses your current notes model
-            and privacy settings.
-          </p>
-          <button type="button" disabled={busy || disabled} onClick={() => void generate()}>
-            Preview recovered notes
-          </button>{' '}
-          <button type="button" disabled={busy} onClick={() => void load()}>
-            Reload recovered copies
-          </button>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <button type="button" className={control + ' bg-current/5'} disabled={busy || disabled} onClick={() => void generate()}>
+              <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6Zm10-2a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z" /></svg>
+              Preview recovered notes
+            </button>
+            <button type="button" className={control} disabled={busy} onClick={() => void load()}>
+              <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M20 11a8 8 0 0 0-14-4L3 10m0-5v5h5m-4 3a8 8 0 0 0 14 4l3-3m0 5v-5h-5" /></svg>
+              Reload recovered copies
+            </button>
+          </div>
+          <details className="mt-2 text-xs">
+            <summary className="cursor-pointer rounded-sm opacity-75 focus-visible:outline focus-visible:outline-2">Desktop only · Originals unchanged</summary>
+            <p className="mt-1 max-w-prose opacity-75">
+              {missingSavedNotes ? 'Use a separate copy if Retry notes does not work. ' : ''}
+              Recovered copies never replace original notes, transcripts, or shared and iOS notes.
+              Previews use your current notes model and privacy settings.
+            </p>
+          </details>
           {copies.length > 0 && (
             <>
-              <label>
+              <label className="mt-3 flex flex-wrap items-center gap-2 text-xs font-medium">
                 Recovered version{' '}
-                <select value={selected} onChange={e => setSelected(Number(e.target.value))}>
+                <select className="rounded-md border border-current/15 px-2 py-1" value={selected} onChange={e => setSelected(Number(e.target.value))}>
                   {copies.map(v => (
                     <option key={v.version} value={v.version}>
                       Version {v.version}
@@ -344,7 +354,7 @@ export default function RecoveredCopy({
               </label>
               {value && (
                 <>
-                  <pre className="whitespace-pre-wrap break-words">{value.body}</pre>
+                  <pre className="my-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-current/10 p-3 text-xs">{value.body}</pre>
                   <details>
                     <summary>Preserved source notes and transcript provenance</summary>
                     <p>Original saved notes</p>
@@ -357,7 +367,7 @@ export default function RecoveredCopy({
                       Transcript record {value.transcriptId}; SHA-256 {value.transcriptHash}
                     </p>
                   </details>
-                  <button type="button" disabled={busy} onClick={() => void restore(value.version)}>
+                  <button type="button" className={control} disabled={busy} onClick={() => void restore(value.version)}>
                     Restore this as a new recovered copy
                   </button>
                 </>
@@ -365,10 +375,12 @@ export default function RecoveredCopy({
             </>
           )}
           {preview && (
-            <section aria-label="Recovered copy preview">
-              <pre className="whitespace-pre-wrap break-words">{preview.request.body}</pre>
+            <section aria-label="Recovered copy preview" className="mt-3 border-t border-current/10 pt-2">
+              <p className="text-xs font-semibold">Recovered copy preview</p>
+              <pre className="my-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-current/10 p-3 text-xs">{preview.request.body}</pre>
               <button
                 type="button"
+                className={control + ' bg-current/5 mr-2'}
                 disabled={busy || disabled || preview.editorEpoch !== editor.current.epoch}
                 onClick={() => void save()}
               >
@@ -376,6 +388,7 @@ export default function RecoveredCopy({
               </button>
               <button
                 type="button"
+                className={control}
                 onClick={() => {
                   abort.current?.abort()
                   setPreview(undefined)
@@ -392,15 +405,15 @@ export default function RecoveredCopy({
       )}
       {busy && (
         <>
-          <p role="status">Working on recovered copies…</p>
+          <p className="mt-2 text-xs" role="status">Working on recovered copies…</p>
           {generating && (
-            <button type="button" onClick={() => abort.current?.abort()}>
+            <button type="button" className={control} onClick={() => abort.current?.abort()}>
               Cancel recovery preview
             </button>
           )}
         </>
       )}
-      {status && <p role="status">{status}</p>}
+      {status && <p className="mt-2 text-xs" role="status">{status}</p>}
     </section>
   )
 }
