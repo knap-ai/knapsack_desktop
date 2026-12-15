@@ -1528,12 +1528,6 @@ function App() {
     setMeetingCaptureNotice(current => current?.phase === 'ready' ? null : current)
   }, [isAnyRecording, startingRecordingThreadId])
 
-  useEffect(() => {
-    if (meetingCaptureNotice?.phase !== 'recording') return
-    const timeout = window.setTimeout(() => setMeetingCaptureNotice(null), 6500)
-    return () => window.clearTimeout(timeout)
-  }, [meetingCaptureNotice])
-
   // Listen for mic-activated events emitted by the Rust mic monitor.
   // A recognized meeting app plus a nearby calendar event starts quiet capture;
   // unscheduled calls retain the existing explicit "Take Notes" prompt.
@@ -1729,6 +1723,22 @@ function App() {
     }
   }
 
+  const finishRecordingFlight = useRef(false)
+  const [finishRecordingPending, setFinishRecordingPending] = useState(false)
+  const finishActiveRecording = async () => {
+    if (!isAnyRecording || finishRecordingFlight.current) return
+    finishRecordingFlight.current = true
+    setFinishRecordingPending(true)
+    try {
+      await invoke('emit_stop_events')
+    } catch {
+      handleErrorContact('Could not stop recording. Try again from the active meeting.')
+    } finally {
+      finishRecordingFlight.current = false
+      setFinishRecordingPending(false)
+    }
+  }
+
   // -- NOTIFICATION HANDLERS --
   const stopMeetingNotification = async () => {
     await invoke('emit_stop_events')
@@ -1910,27 +1920,29 @@ function App() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
       <UpdateBanner />
-      {meetingCaptureNotice && (
-        <div className={`meeting-capture-notice meeting-capture-notice--${meetingCaptureNotice.phase}`} role="status" aria-live="polite">
+      {isAnyRecording ? (
+        <div className="meeting-capture-notice meeting-capture-notice--recording">
           <span className="meeting-capture-notice__dot" aria-hidden="true" />
-          <button type="button" disabled={meetingCaptureNotice.phase !== 'ready'} onClick={() => {
+          <span role="status">{isPaused ? 'Recording paused' : 'Recording'}</span>
+          <button type="button" disabled={finishRecordingPending} aria-busy={finishRecordingPending}
+            onClick={() => void finishActiveRecording()}>
+            <strong>{finishRecordingPending ? 'Stopping…' : 'Stop & generate notes'}</strong>
+          </button>
+        </div>
+      ) : meetingCaptureNotice?.phase === 'ready' && (
+        <div className="meeting-capture-notice meeting-capture-notice--ready" role="status" aria-live="polite">
+          <span className="meeting-capture-notice__dot" aria-hidden="true" />
+          <button type="button" onClick={() => {
             const selected = calendarCaptureItems().find(item => meetingCaptureKey(item) === meetingCaptureNotice.key)
             if (selected) void beginAutomaticMeetingCapture(selected, true)
           }}>
-            <strong>{meetingCaptureNotice.phase === 'ready' ? 'Record now' : 'Recording — stop when finished'}</strong>
+            <strong>Record now</strong>
             {' · '}{meetingCaptureNotice.title}
           </button>
-          {meetingCaptureNotice.phase === 'ready' && (
-            <button
-              type="button"
-              onClick={() => {
-                ignoredMeetingCapturesRef.current.add(meetingCaptureNotice.key)
-                setMeetingCaptureNotice(null)
-              }}
-            >
-              Skip
-            </button>
-          )}
+          <button type="button" onClick={() => {
+            ignoredMeetingCapturesRef.current.add(meetingCaptureNotice.key)
+            setMeetingCaptureNotice(null)
+          }}>Skip</button>
         </div>
       )}
       <Snackbar
