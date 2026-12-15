@@ -316,3 +316,11 @@ test('the mic meter belongs to the active-recording status', () => {
   assert.match(notes, /recordingStatusBadge = isMeetingRecording[\s\S]*?meta-item--recording[\s\S]*?recording-meter[\s\S]*?Live microphone signal/)
   assert.equal(notes.match(/\{recordingStatusBadge\}/g)?.length, 2)
 })
+
+
+test('active capture keeps a visible finish-and-generate action and uses the normal stop handoff', () => {
+  const app = source('App.tsx')
+  assert.match(app, /\{isAnyRecording \? \([\s\S]*?onClick=\{\(\) => void finishActiveRecording\(\)\}[\s\S]*?Stop & generate notes/)
+  assert.match(app, /const finishActiveRecording = async \(\) => \{[\s\S]*?if \(!isAnyRecording \|\| finishRecordingFlight\.current\) return[\s\S]*?await invoke\('emit_stop_events'\)/)
+  assert.doesNotMatch(app, /setTimeout\(\(\) => setMeetingCaptureNotice\(null\), 6500\)/)
+})
