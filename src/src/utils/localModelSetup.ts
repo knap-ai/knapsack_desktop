@@ -2,10 +2,19 @@ export type LocalHardware = {
   memory_bytes: number
   available_memory_bytes: number
   architecture: string
+  platform?: string
   cpu: string
 }
-export function recommendLocalModel(hardware: LocalHardware | null) {
-  // Conservative RAM guidance; model weights are only part of runtime memory.
+export function recommendLocalModel(
+  hardware: LocalHardware | null,
+  userAgent = typeof navigator === 'undefined' ? '' : navigator.userAgent,
+) {
+  const isWindows = hardware?.platform ? hardware.platform === 'windows' : /\bWindows\b/i.test(userAgent)
+  // This hardware check does not establish Ollama GPU acceleration. Start small
+  // on Windows; a larger model fitting in RAM does not mean Scout will answer
+  // promptly. The model picker still accepts explicitly chosen larger models.
+  if (isWindows) return 'qwen3:0.6b'
+  // Preserve the existing RAM-based starting points on other platforms.
   const gb = (hardware?.memory_bytes ?? 0) / 2 ** 30
   return gb >= 32 ? 'qwen3:14b' : gb >= 16 ? 'qwen3:8b' : 'qwen3:4b'
 }

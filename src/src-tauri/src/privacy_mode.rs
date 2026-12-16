@@ -303,6 +303,7 @@ pub fn get_local_model_hardware() -> serde_json::Value {
     "memory_bytes": system.total_memory(),
     "available_memory_bytes": system.available_memory(),
     "architecture": std::env::consts::ARCH,
+    "platform": std::env::consts::OS,
     "cpu": system.cpus().first().map(|cpu| cpu.brand()).unwrap_or("Unknown CPU"),
   })
 }

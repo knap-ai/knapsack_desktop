@@ -77,7 +77,8 @@ export default function PrivacySetup({
       setBusy(false)
     }
   }
-  const selected = model.trim() || recommendLocalModel(hardware)
+  const recommendation = recommendLocalModel(hardware)
+  const selected = model.trim() || recommendation
   const configure = async () => {
     setBusy(true)
     setError('')
@@ -179,8 +180,9 @@ export default function PrivacySetup({
             {hardware
               ? `${Math.round(hardware.memory_bytes / 2 ** 30)} GB RAM · ${hardware.cpu} · ${hardware.architecture}. `
               : ''}
-            Suggested starting point: {recommendLocalModel(hardware)}. This is a conservative memory
-            estimate, not a speed guarantee; longer conversations need more memory.
+            Suggested starting point: {recommendation}. {recommendation === 'qwen3:0.6b'
+              ? 'Windows starts with a small model because RAM alone does not predict response speed. Try it in Scout before choosing a larger model.'
+              : 'This is a memory estimate, not a speed guarantee. Try it in Scout with a representative prompt.'}
           </p>
           <p className="text-sm">
             {running ? 'Ollama is running.' : 'Open Ollama, then check again.'} You can enter any
@@ -192,7 +194,7 @@ export default function PrivacySetup({
               className="block w-full rounded border p-2 mt-1"
               list="onboarding-local-models"
               value={model}
-              placeholder={recommendLocalModel(hardware)}
+              placeholder={recommendation}
               disabled={busy}
               onChange={(e) => {
                 setModel(e.target.value)
