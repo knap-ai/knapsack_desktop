@@ -1,3 +1,4 @@
+import { ModelNotConfiguredError } from 'src/utils/exceptions/chat_completion'
 import { STATIONARY_ITEMS } from './feedConstants'
 import { withNotesTemplateWrite } from 'src/utils/notesGenerationAdmission'
 import { canAutomaticallyRecord } from 'src/utils/autoRecordPreference'
@@ -732,6 +733,7 @@ export function useFeed(
         handleFailMessagesClassified(emails, retry),
       )
     } catch (error: any) {
+      if (error instanceof ModelNotConfiguredError) throw error
       logError(new Error('Could not classify'), {
         additionalInfo: '',
         error: error.toString(),
@@ -969,9 +971,17 @@ export function useFeed(
       }
 
       setTimeout(() => {
-        setEmailAutopilotStatus(prevState => ({ ...prevState, status: 'complete' }))
+        setEmailAutopilotStatus(prevState => prevState.status === 'error' ? prevState : ({ ...prevState, status: 'complete' }))
       }, 300000)
     } catch (error) {
+      if (error instanceof ModelNotConfiguredError) {
+        setEmailAutopilotStatus({
+          status: 'error',
+          message: 'Email classification stopped because the model is unavailable. Your pending emails and existing classifications have been kept.',
+        })
+        // Abort the cycle, including any refresh queued while it was running.
+        return false
+      }
       setEmailAutopilotStatus({ status: 'error', message: 'Could not read synced email. Existing messages have been kept. Try again or review Connections in Settings.' })
       if (error instanceof HttpError) {
         logError(new Error('insertFeedItemAPI or createThread failed'), {
@@ -993,7 +1003,7 @@ export function useFeed(
       try {
         do {
           emailAutopilotRerunPendingRef.current = false
-          await runEmailAutopilotOnce()
+          if (await runEmailAutopilotOnce() === false) break
         } while (emailAutopilotRerunPendingRef.current)
       } finally {
         emailAutopilotCycleMessageKeysRef.current.clear()
