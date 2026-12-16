@@ -73,7 +73,28 @@ fn openai_compatible_client(
 
 /// Try to resolve the best available LLM provider from env vars.
 /// Priority: active_provider setting → OpenAI → Anthropic → Gemini → Groq → TrustedRouter → OpenRouter → Knapsack
+// Background completions do not share Scout's gateway route. In on-device
+// mode, resolve the same local model before reading provider credentials.
+fn on_device_completion_provider(route: &str) -> Result<ResolvedProvider, LLMError> {
+  let model = route.strip_prefix("ollama/").filter(|model| {
+    !model.is_empty() && !model.chars().any(char::is_whitespace) &&
+      !model.split([':', '/', '-']).any(|part| part.eq_ignore_ascii_case("cloud"))
+  }).ok_or_else(|| LLMError::ProviderNotConfigured(
+    "Select a local Ollama model in Privacy settings and retry.".into(),
+  ))?;
+  Ok(ResolvedProvider {
+    name: "ollama".into(),
+    api_key: "ollama-local".into(),
+    model: model.into(),
+    base_url: "http://127.0.0.1:11434/v1".into(),
+    is_anthropic: false,
+  })
+}
+
 fn resolve_provider() -> Result<ResolvedProvider, LLMError> {
+  if crate::privacy_mode::is_local_only() {
+    return on_device_completion_provider(&crate::clawd::gateway_client::resolve_default_model());
+  }
   let active = std::env::var("KNAPSACK_ACTIVE_PROVIDER").unwrap_or_default();
   let openai_key = std::env::var("OPENAI_API_KEY")
     .ok()
@@ -1601,7 +1622,19 @@ async fn handle_llm_complete_inner(
 
 #[cfg(test)]
 mod provider_selection_tests {
-  use super::ensure_supported_openai_model;
+  use super::{ensure_supported_openai_model, on_device_completion_provider};
+
+  #[test]
+  fn on_device_background_completion_uses_loopback_without_a_cloud_credential() {
+    let provider = on_device_completion_provider("ollama/qwen3:4b").unwrap();
+    assert_eq!(provider.model, "qwen3:4b");
+    assert_eq!(provider.base_url, "http://127.0.0.1:11434/v1");
+    assert_eq!(provider.api_key, "ollama-local");
+    for route in ["ollama/", "ollama/qwen3-cloud", "ollama/qwen3:cloud", "openai/gpt-4o"] {
+      assert!(on_device_completion_provider(route).is_err(), "{route}");
+    }
+  }
+
 
   #[test]
   fn unsupported_openai_models_require_an_explicit_new_selection() {
