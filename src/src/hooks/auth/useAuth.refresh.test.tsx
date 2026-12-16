@@ -109,3 +109,24 @@ it('returns persistence failure instead of acknowledging an unsaved UI profile',
   })
   expect(h.result.current.profile?.uuid).toBe('A')
 })
+
+it('shows signed out for a persisted provider-only profile without rewriting disk', async () => {
+  const partial = { provider: 'google_profile_read' }
+  await KNLocalStorage.setItem('KN_PROFILE', partial)
+  vi.mocked(writeTextFile).mockClear()
+  const h = renderHook(() => useAuth())
+  await act(async () => { await h.result.current.fetchProfile() })
+  expect(h.result.current.profile).toBeUndefined()
+  expect(vi.mocked(writeTextFile)).not.toHaveBeenCalled()
+  expect(await KNLocalStorage.getItem('KN_PROFILE')).toEqual(partial)
+})
+
+it('rejects an incomplete OAuth profile before it can replace the saved owner', async () => {
+  const h = renderHook(() => useAuth())
+  await waitFor(() => expect(h.result.current.profile?.uuid).toBe('A'))
+  await act(async () => {
+    await expect(h.result.current.updateProfile({ ...A, email: '', uuid: '' })).rejects.toThrow(/incomplete account/)
+  })
+  expect((await KNLocalStorage.getItem('KN_PROFILE')).uuid).toBe('A')
+  expect(h.result.current.profile?.uuid).toBe('A')
+})

@@ -17,6 +17,13 @@ export type Profile = {
   sharing_permission?: number
 }
 
+export function hasDesktopIdentity(value: unknown): value is Profile {
+  if (!value || typeof value !== 'object') return false
+  const identity = value as Partial<Profile>
+  return typeof identity.email === 'string' && identity.email.trim().length > 0 &&
+    typeof identity.uuid === 'string' && identity.uuid.trim().length > 0
+}
+
 export interface IAuth {
   fetchProfile: () => void
   profile: Profile | undefined
@@ -45,10 +52,9 @@ export const useAuth = (): IAuth => {
 
   const fetchProfile = useCallback(async () => {
     const storageProfile = await KNLocalStorage.getItem(PROFILE_KEY)
-    if (storageProfile) {
-      setProfile(storageProfile)
-      return
-    }
+    // Settings can contain a provider marker without a usable identity.
+    // Preserve it on disk, but show Sign in rather than a partial account.
+    setProfile(hasDesktopIdentity(storageProfile) ? storageProfile : undefined)
   }, [])
 
   const fetchProfileImg = async (profile?: Profile) => {
@@ -56,7 +62,7 @@ export const useAuth = (): IAuth => {
     let profileImgOld = undefined
     if (
       storageProfile &&
-      storageProfile.profile_image !== null &&
+      typeof storageProfile.profile_image === 'string' &&
       storageProfile.profile_image.includes('data:image')
     ) {
       profileImgOld = storageProfile.profile_image
@@ -78,6 +84,9 @@ export const useAuth = (): IAuth => {
 
   const updateProfile = useCallback(async (profile?: Profile, expectedProfileRevision?: number) => {
     if (expectedProfileRevision !== undefined && getProfileRevision() !== expectedProfileRevision) return
+    if (profile !== undefined && !hasDesktopIdentity(profile)) {
+      throw new Error('Knapsack sign-in returned an incomplete account. Please sign in again.')
+    }
     const updatedProfile = await fetchProfileImg(profile ? { ...profile } : profile)
     const committedRevision = await KNLocalStorage.setItemIfCurrent(PROFILE_KEY, updatedProfile, expectedProfileRevision)
     if (committedRevision === null || getProfileRevision() !== committedRevision) return

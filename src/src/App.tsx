@@ -626,7 +626,8 @@ function App() {
 
   useEffect(() => {
     if (auth.profile?.email) {
-      const email = auth.profile.email
+      const current = auth.profile
+      const email = current.email
       // Update profile
       let cancelled = false
       const originRevision = getProfileRevision()
@@ -634,7 +635,14 @@ function App() {
         ? getMicrosoftProfile(email)
         : getGoogleProfile(email)
       void refresh.then(updatedProfile => {
-        if (!cancelled) return auth.updateProfile(updatedProfile, originRevision)
+        if (cancelled) return
+        // Microsoft refresh may omit the UUID; retain it only for the same verified owner.
+        if (typeof updatedProfile?.email !== 'string' ||
+            updatedProfile.email.trim().toLowerCase() !== email.trim().toLowerCase() ||
+            (updatedProfile.uuid && updatedProfile.uuid !== current.uuid)) {
+          throw new Error('Profile refresh returned a different or incomplete owner.')
+        }
+        return auth.updateProfile({ ...updatedProfile, uuid: current.uuid }, originRevision)
       }).catch(() => {
         // Provider failure must not erase identity or become an unhandled rejection.
         logError(new Error('Profile refresh failed; saved account retained.'), {
@@ -713,7 +721,7 @@ function App() {
 
         getCompleteGoogleSignIn(event.payload.code, event.payload.raw_scopes)
           .then(async response => {
-            auth.updateProfile({
+            await auth.updateProfile({
               email: response.profile.email,
               name: response.profile.name,
               given_name: response.profile.given_name,
@@ -756,7 +764,12 @@ function App() {
         }
         const profile = event.payload.profile
         profile.provider = ConnectionKeys.MICROSOFT_PROFILE
-        auth.updateProfile(profile)
+        try {
+          await auth.updateProfile(profile)
+        } catch (error) {
+          handleErrorContact('Knapsack could not finish signing in. Please try again.')
+          return
+        }
 
         await addConnections(event.payload.connection_keys)
         fetchConnections(profile.email).then(updatedConnections => {
