@@ -15,7 +15,7 @@ function setup(provider, origin) {
   const observe = browserDepartureObserver(surface, binding)
   let state = newAutoStopState(binding)
   return (phase, now, override = {}, active = binding) => {
-    const observation = observe({ ...surface, phase, now, ...override })
+    const observation = observe({ ...surface, conference: binding.conference, phase, now, ...override })
     if (!observation) return false
     const result = observeMeetingForAutoStop(state, observation, active, now)
     state = result.state
@@ -55,6 +55,24 @@ for (const [provider, origin] of surfaces) {
     s('leave-activated', 10_100, { trustedActivation: true })
     assert.equal(s('post-call', 16_000), false)
     assert.equal(s('post-call', 24_000), false)
+  })
+  test(provider + ': a slow rejoin disarms before joined returns', () => {
+    const s = setup(provider, origin)
+    s('joined', 100)
+    s('leave-activated', 200, { trustedActivation: true })
+    s('post-call', 500)
+    assert.equal(s('rejoining', 8_490), false)
+    assert.equal(s('post-call', 8_500), false)
+    assert.equal(s('rejoining', 10_000), false)
+    assert.equal(s('post-call', 17_000), false)
+  })
+  test(provider + ': switching rooms within the same document invalidates old evidence', () => {
+    const s = setup(provider, origin)
+    s('joined', 100)
+    s('leave-activated', 200, { trustedActivation: true })
+    s('post-call', 500)
+    assert.equal(s('joined', 1_000, { conference: 'room-b' }), false)
+    assert.equal(s('post-call', 8_500), false)
   })
 }
 test('origin must be a known HTTPS host, not a look-alike', () => {

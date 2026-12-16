@@ -12,7 +12,9 @@ export type Surface = {
 }
 type Signal = Surface & {
   now: number
-  phase: 'joined' | 'leave-activated' | 'post-call' | 'unknown'
+  // Opaque identity proven independently by the provider adapter for this sample.
+  conference: string | null
+  phase: 'joined' | 'leave-activated' | 'post-call' | 'rejoining' | 'unknown'
   // Only set by the trusted extension on native click/keyboard activation of
   // the provider's exact confirmed Leave control (not a menu opener).
   trustedActivation?: boolean
@@ -54,6 +56,7 @@ export function browserDepartureObserver(surface: Readonly<Surface>, attempt: Re
       joined = false; clicked = null; left = null
       return sample('unknown')
     }
+    if (signal.conference !== binding.conference || signal.phase === 'rejoining') return reset()
     if (signal.phase === 'joined') {
       // The app may still show the call while a valid leave click settles.
       if (left !== null || (clicked !== null && signal.now - clicked > 5_000)) clicked = null
