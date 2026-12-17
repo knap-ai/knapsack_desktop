@@ -470,10 +470,19 @@ export const EmailAutopilot = ({
         ) : (
           selectedCategory &&
           (!emailsCategory || emailsCategory.length === 0) && (
-            <div className="text-center text-gray-500 mt-4">No matching emails in this category. Try another category or refresh your inbox.</div>
+            <div className="flex min-h-full flex-col items-center justify-center px-4 py-6 text-center">
+              <p className="max-w-sm text-sm text-gray-500">No matching emails in this category.</p>
+              <button
+                type="button"
+                className="mt-3 rounded-md border border-ks-warm-grey-200 px-3 py-2 text-sm font-medium hover:bg-ks-warm-grey-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+                onClick={() => { void refreshEmails().catch(() => undefined) }}
+              >
+                Refresh inbox
+              </button>
+            </div>
           )
         )}
-        <div className="space-y-4 pb-28">
+        <div className={emailsCategory?.length ? "space-y-4 pb-28" : undefined}>
           {emailsCategory &&
             emailsCategory.map((email, index) => {
               const accountEmail = email.message.accountEmail || userEmail
