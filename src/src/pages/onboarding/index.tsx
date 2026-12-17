@@ -189,10 +189,10 @@ export const Onboarding = ({ updateProfile }: OnboardingProps) => {
           setError('')
 
           getCompleteGoogleSignIn(event.payload.code, event.payload.raw_scopes)
-            .then(response => {
+            .then(async response => {
               const profile = response.profile
               profile.provider = ConnectionKeys.GOOGLE_PROFILE
-              updateProfile(profile)
+              await updateProfile(profile)
               setConnectedProvider('google')
               setUserEmail(profile.email)
               KNAnalytics.trackEvent('PermissionsGranted', {
@@ -236,12 +236,18 @@ export const Onboarding = ({ updateProfile }: OnboardingProps) => {
     } else if (microsoftListenerTransitionIndex) {
       const unlistenPromise = listen(
         'microsoft_signin_success',
-        (event: TauriEvent<{ profile: Profile }>) => {
+        async (event: TauriEvent<{ profile: Profile }>) => {
           setIsLoading(true)
           setError('')
           const profile = event.payload.profile
           profile.provider = ConnectionKeys.MICROSOFT_PROFILE
-          updateProfile(profile)
+          try {
+            await updateProfile(profile)
+          } catch (error) {
+            setIsLoading(false)
+            setError('Knapsack could not finish signing in. Please try again.')
+            return
+          }
           setConnectedProvider('microsoft')
           setUserEmail(profile.email)
 
