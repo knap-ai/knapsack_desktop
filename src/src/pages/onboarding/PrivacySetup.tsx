@@ -180,9 +180,9 @@ export default function PrivacySetup({
             {hardware
               ? `${Math.round(hardware.memory_bytes / 2 ** 30)} GB RAM · ${hardware.cpu} · ${hardware.architecture}. `
               : ''}
-            Suggested starting point: {recommendation}. {recommendation === 'qwen3:0.6b'
-              ? 'Windows starts with a small model because RAM alone does not predict response speed. Try it in Scout before choosing a larger model.'
-              : 'This is a memory estimate, not a speed guarantee. Try it in Scout with a representative prompt.'}
+            Suggested starting point: {recommendation}. Windows guidance uses available RAM, CPU
+            threads, and any GPU acceleration Ollama has actually used. Try a representative prompt
+            in Scout before relying on the model. You can choose a different one below.
           </p>
           <p className="text-sm">
             {running ? 'Ollama is running.' : 'Open Ollama, then check again.'} You can enter any

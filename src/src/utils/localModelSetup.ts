@@ -3,6 +3,8 @@ export type LocalHardware = {
   available_memory_bytes: number
   architecture: string
   platform?: string
+  logical_cpus?: number
+  observed_accelerated_model_bytes?: number
   cpu: string
 }
 export function recommendLocalModel(
@@ -10,12 +12,20 @@ export function recommendLocalModel(
   userAgent = typeof navigator === 'undefined' ? '' : navigator.userAgent,
 ) {
   const isWindows = hardware?.platform ? hardware.platform === 'windows' : /\bWindows\b/i.test(userAgent)
-  // This hardware check does not establish Ollama GPU acceleration. Start small
-  // on Windows; a larger model fitting in RAM does not mean Scout will answer
-  // promptly. The model picker still accepts explicitly chosen larger models.
-  if (isWindows) return 'qwen3:0.6b'
+  const gib = 2 ** 30
+  const gb = (hardware?.memory_bytes ?? 0) / gib
+  if (isWindows) {
+    const sane = (value: number | undefined) => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+    const free = Math.min(sane(hardware?.available_memory_bytes) / gib, sane(gb))
+    const cores = sane(hardware?.logical_cpus)
+    // Only use actual Ollama offload evidence, not a GPU name or total RAM.
+    const offload = sane(hardware?.observed_accelerated_model_bytes) / gib
+    if (gb >= 24 && free >= 12 && offload >= 8) return 'qwen3:8b'
+    if (gb >= 16 && free >= 8 && offload >= 4) return 'qwen3:4b'
+    if (gb >= 24 && free >= 12 && cores >= 12) return 'qwen3:1.7b'
+    return 'qwen3:0.6b'
+  }
   // Preserve the existing RAM-based starting points on other platforms.
-  const gb = (hardware?.memory_bytes ?? 0) / 2 ** 30
   return gb >= 32 ? 'qwen3:14b' : gb >= 16 ? 'qwen3:8b' : 'qwen3:4b'
 }
 export function isLocalModelTag(value: string) {

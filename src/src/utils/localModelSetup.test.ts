@@ -13,8 +13,25 @@ const hardware = (gb: number, platform?: string) => ({
 })
 
 describe('local model starting point', () => {
-  it.each([15.4, 16, 32, 64])('starts Windows at 0.6B even when %s GiB can hold larger weights', gb => {
+  const gib = 2 ** 30
+  it.each([15.4, 16, 32, 64])('does not use %s GiB of RAM alone to pick a large Windows model', gb => {
     expect(recommendLocalModel(hardware(gb, 'windows'), '')).toBe('qwen3:0.6b')
+  })
+
+  it.each([
+    [15.4, 10, 8, 0, 'qwen3:0.6b'],
+    [32, 16, 16, 0, 'qwen3:1.7b'],
+    [16, 8, 8, 4, 'qwen3:4b'],
+    [32, 16, 12, 8, 'qwen3:8b'],
+    [32, 6, 16, 8, 'qwen3:0.6b'],
+    [32, 16, 4, 0.5, 'qwen3:0.6b'],
+  ] as const)('tiers Windows for total %s, free %s, CPU %s and observed offload %s', (total, free, cores, offload, expected) => {
+    expect(recommendLocalModel({
+      ...hardware(total, 'windows'),
+      available_memory_bytes: free * gib,
+      logical_cpus: cores,
+      observed_accelerated_model_bytes: offload * gib,
+    })).toBe(expected)
   })
 
   it('starts small in the Windows webview before native hardware is loaded', () => {
