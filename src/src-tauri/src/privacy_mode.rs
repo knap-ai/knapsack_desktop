@@ -295,14 +295,63 @@ mod tests {
 
 /// Only hardware capacity, never identifiers or personal content.
 #[tauri::command]
-pub fn get_local_model_hardware() -> serde_json::Value {
+pub async fn get_local_model_hardware() -> serde_json::Value {
   let mut system = sysinfo::System::new();
   system.refresh_memory();
   system.refresh_cpu_all();
+  let memory_bytes = system.total_memory();
+  let available_memory_bytes = system.available_memory();
+  let logical_cpus = system.cpus().len();
+  let cpu = system.cpus().first().map(|cpu| cpu.brand()).unwrap_or("Unknown CPU").to_owned();
+  drop(system);
+  let accelerated_model_bytes = if cfg!(target_os = "windows") {
+    observed_local_ollama_offload().await
+  } else { 0 };
   serde_json::json!({
-    "memory_bytes": system.total_memory(),
-    "available_memory_bytes": system.available_memory(),
+    "memory_bytes": memory_bytes,
+    "available_memory_bytes": available_memory_bytes,
     "architecture": std::env::consts::ARCH,
-    "cpu": system.cpus().first().map(|cpu| cpu.brand()).unwrap_or("Unknown CPU"),
+    "platform": std::env::consts::OS,
+    "logical_cpus": logical_cpus,
+    "observed_accelerated_model_bytes": accelerated_model_bytes,
+    "cpu": cpu,
   })
+}
+
+// This is observed Ollama GPU offload, not the GPU's free memory or a speed guarantee.
+async fn observed_local_ollama_offload() -> u64 {
+  let Ok(client) = reqwest::Client::builder()
+    .no_proxy()
+    .redirect(reqwest::redirect::Policy::none())
+    .timeout(std::time::Duration::from_millis(800))
+    .build() else { return 0; };
+  let Ok(response) = client.get("http://127.0.0.1:11434/api/ps").send().await else { return 0; };
+  if !response.status().is_success() { return 0; }
+  let Ok(snapshot) = response.json::<serde_json::Value>().await else { return 0; };
+  largest_nearly_fully_offloaded_model(&snapshot)
+}
+
+fn largest_nearly_fully_offloaded_model(snapshot: &serde_json::Value) -> u64 {
+  snapshot.get("models").and_then(serde_json::Value::as_array).into_iter().flatten()
+    .filter_map(|model| {
+      let bytes = model.get("size")?.as_u64()?;
+      let offloaded = model.get("size_vram")?.as_u64()?;
+      (bytes > 0 && offloaded > 0 && offloaded <= bytes &&
+        u128::from(offloaded) * 10 >= u128::from(bytes) * 9).then_some(offloaded)
+    }).max().unwrap_or(0)
+}
+
+#[cfg(test)]
+mod observed_offload_tests {
+  use super::largest_nearly_fully_offloaded_model;
+  #[test]
+  fn ignores_unavailable_cpu_partial_and_impossible_reports() {
+    assert_eq!(largest_nearly_fully_offloaded_model(&serde_json::json!({})), 0);
+    assert_eq!(largest_nearly_fully_offloaded_model(&serde_json::json!({"models":[
+      {"size": 100, "size_vram": 0}, {"size": 100, "size_vram": 50}, {"size": 100, "size_vram": 110}
+    ]})), 0);
+    assert_eq!(largest_nearly_fully_offloaded_model(&serde_json::json!({"models":[
+      {"size": 100, "size_vram": 90}, {"size": 200, "size_vram": 200}, {"size": 300, "size_vram": 100}
+    ]})), 200);
+  }
 }

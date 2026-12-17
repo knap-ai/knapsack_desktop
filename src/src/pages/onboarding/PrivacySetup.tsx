@@ -77,7 +77,8 @@ export default function PrivacySetup({
       setBusy(false)
     }
   }
-  const selected = model.trim() || recommendLocalModel(hardware)
+  const recommendation = recommendLocalModel(hardware)
+  const selected = model.trim() || recommendation
   const configure = async () => {
     setBusy(true)
     setError('')
@@ -179,8 +180,9 @@ export default function PrivacySetup({
             {hardware
               ? `${Math.round(hardware.memory_bytes / 2 ** 30)} GB RAM · ${hardware.cpu} · ${hardware.architecture}. `
               : ''}
-            Suggested starting point: {recommendLocalModel(hardware)}. This is a conservative memory
-            estimate, not a speed guarantee; longer conversations need more memory.
+            Suggested starting point: {recommendation}. Windows guidance uses available RAM, CPU
+            threads, and any GPU acceleration Ollama has actually used. Try a representative prompt
+            in Scout before relying on the model. You can choose a different one below.
           </p>
           <p className="text-sm">
             {running ? 'Ollama is running.' : 'Open Ollama, then check again.'} You can enter any
@@ -192,7 +194,7 @@ export default function PrivacySetup({
               className="block w-full rounded border p-2 mt-1"
               list="onboarding-local-models"
               value={model}
-              placeholder={recommendLocalModel(hardware)}
+              placeholder={recommendation}
               disabled={busy}
               onChange={(e) => {
                 setModel(e.target.value)
