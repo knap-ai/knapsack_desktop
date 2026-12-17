@@ -38,6 +38,8 @@ jobs:
           done
       - name: Dormant shared-context consent and review regressions
         run: ./node_modules/.bin/vitest run src/components/organisms/SharedContextReview.test.tsx
+      - name: Privacy provider handoff regressions
+        run: ./node_modules/.bin/vitest run src/utils/privacyProviderSelection.test.ts src/utils/inferenceSession.test.ts src/utils/localModelSetup.test.ts
       - name: Provider catalogs retain hosted defaults
         run: node --test scripts/refresh-public-provider-models.test.mjs scripts/anthropic-opus55-compat.test.mjs
       - name: Sender, meeting chat, and transcript interaction regressions
