@@ -58,7 +58,7 @@
     "release": "bash scripts/release.sh",
     "test:meeting-notes-edit": "node --test scripts/vitest-public-assets.test.cjs scripts/test-meeting-notes-edit.test.cjs && node scripts/test-meeting-notes-edit.cjs",
     "test:meeting-notes-rust": "node scripts/meeting-notes-rust-tests.cjs",
-    "test:slack-notes": "vitest run src/utils/slackMeetingNotes.test.ts src/components/molecules/SlackNotesShare/SlackNotesShare.test.tsx",
+    "test:slack-notes": "vitest run src/utils/slackMeetingNotes.test.ts src/api/slackNotes.suggestion.test.ts src/components/molecules/SlackNotesShare/SlackNotesShare.test.tsx",
     "test:slack-notes-rust": "node scripts/slack-notes-rust-tests.cjs",
     "test:qa-background-rust": "node scripts/qa-background-rust-tests.cjs",
     "qa:native-dom": "node scripts/qa-native-dom-run.cjs",

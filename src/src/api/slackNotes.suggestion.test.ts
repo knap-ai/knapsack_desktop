@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 import {createHash,webcrypto} from 'node:crypto'
 import {beforeEach,afterEach,it,expect,vi} from 'vitest'
-import {confirmedSlackDestination,rememberConfirmedSlackDestination,warmSlackSuggestion,freshSlackSuggestion,slackSuggestionScope} from './slackNotes'
+import {preloadSlackPicker,pickerSlackWorkspaces,pickerSlackChannels,confirmedSlackDestination,rememberConfirmedSlackDestination,warmSlackSuggestion,freshSlackSuggestion,slackSuggestionScope} from './slackNotes'
 import {PROFILE_CHANGED_EVENT} from 'src/utils/profileScope'
 const profile={email:'synthetic@example.test',uuid:'qa-owner'},calendar='calendar@example.test'
 vi.mock('src/utils/KNLocalStorage',()=>({KNLocalStorage:{getItem:async()=>profile}}))
 const owner=createHash('sha256').update(profile.email).digest('hex')
 const destination={owner,accountId:'qa-grant',teamId:'T-QA',channelId:'C-QA'}
 const receipt={state:'sent',teamId:'T-QA',channelId:'C-QA',ts:'synthetic-receipt'}
-beforeEach(()=>{localStorage.clear();vi.stubGlobal('crypto',webcrypto);vi.stubGlobal('fetch',vi.fn(async()=>{throw Error('No unplanned request permitted')}))})
+beforeEach(()=>{window.dispatchEvent(new Event(PROFILE_CHANGED_EVENT));localStorage.clear();vi.stubGlobal('crypto',webcrypto);vi.stubGlobal('fetch',vi.fn(async()=>{throw Error('No unplanned request permitted')}))})
 afterEach(()=>{vi.unstubAllGlobals();vi.restoreAllMocks()})
 it('selection and malformed or mismatched receipts cannot create a suggestion',async()=>{
  expect(await confirmedSlackDestination(owner,calendar)).toBeUndefined()
@@ -49,4 +49,31 @@ it('account invalidation while inventory is pending suppresses channel discovery
  expect(release).toBeTypeOf('function');window.dispatchEvent(new Event(PROFILE_CHANGED_EVENT))
  release(new Response(JSON.stringify({success:true,data:{owner,accounts:[{accountId:'qa-grant',teamId:'T-QA',name:'Fictional'}]}})))
  expect(await pending).toBeUndefined();expect(fetch).toHaveBeenCalledOnce()
+})
+
+it('preloads both workspaces and channels without a previous send, and reuses the results',async()=>{
+ const calls:string[]=[]
+ const accounts=[{accountId:'qa-grant',teamId:'T-QA',name:'Synthetic A'},{accountId:'qa-other',teamId:'T-OTHER',name:'Synthetic B'}]
+ vi.mocked(fetch).mockImplementation(async(input,init)=>{
+  const url=String(input)
+  if(url.endsWith('/workspaces')){calls.push('inventory');return new Response(JSON.stringify({success:true,data:{owner,accounts}}))}
+  if(url.endsWith('/channels')){
+   const destination=JSON.parse(String(init?.body));expect(destination.owner).toBe(owner);calls.push(destination.teamId)
+   return new Response(JSON.stringify({success:true,data:{channels:[{id:destination.teamId,name:'synthetic',private:false}]}}))
+  }
+  throw Error('Send or unexpected endpoint forbidden')
+ })
+ expect(await confirmedSlackDestination(owner,calendar)).toBeUndefined()
+ await preloadSlackPicker(profile.email)
+ expect(await pickerSlackWorkspaces(profile.email)).toEqual({owner,accounts})
+ expect((await pickerSlackChannels(profile.email,destination)).channels[0].id).toBe('T-QA')
+ expect(calls.sort()).toEqual(['T-OTHER','T-QA','inventory'])
+})
+it('does not serve old results after a profile change',async()=>{
+ const read=()=>new Response(JSON.stringify({success:true,data:{owner,accounts:[]}}))
+ vi.mocked(fetch).mockImplementation(async()=>read())
+ await pickerSlackWorkspaces(profile.email)
+ window.dispatchEvent(new Event(PROFILE_CHANGED_EVENT))
+ await pickerSlackWorkspaces(profile.email)
+ expect(fetch).toHaveBeenCalledTimes(2)
 })
