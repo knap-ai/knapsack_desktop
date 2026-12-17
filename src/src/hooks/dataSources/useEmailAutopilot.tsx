@@ -1,6 +1,7 @@
 import { LLMParams } from 'src/App'
 import { EMAIL_CLASSIFICATION_PROMPT, EMAIL_DRAFTER_PROMPT } from 'src/prompts'
 import DataFetcher from 'src/utils/data_fetch'
+import { ModelNotConfiguredError } from 'src/utils/exceptions/chat_completion'
 import { logError } from 'src/utils/errorHandling'
 import { EmailDocument } from 'src/utils/SourceDocument'
 import { KNLocalStorage, EMAIL_AUTOPILOT_CUSTOM_INSTRUCTIONS, EMAIL_AUTOPILOT_SCHEDULING_LINKS } from 'src/utils/KNLocalStorage'
@@ -114,7 +115,7 @@ export function useEmailAutopilot(
       emailClassification: EmailClassification[],
     ) => void | Promise<void>,
     handleFailMessagesClassified: (emails: EmailDocument[]) => void | Promise<void>,
-  ): Promise<void> => new Promise(resolve => {
+  ): Promise<void> => new Promise((resolve, reject) => {
     const nonStarredEmails = emails.filter(email => !email.isStarred)
     const messageStreamCallback = () => null
     const messageFinishCallback = async (message: string) => {
@@ -158,6 +159,11 @@ export function useEmailAutopilot(
     }
 
     const errorCallbackFollowUp = async (error: Error) => {
+      // A setup failure applies to the entire run, not just this batch.
+      if (error instanceof ModelNotConfiguredError) {
+        reject(error)
+        return
+      }
       console.error(error)
       logError(error, {
         additionalInfo: 'Email classification request failed',
