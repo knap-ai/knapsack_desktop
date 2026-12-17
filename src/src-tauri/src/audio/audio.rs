@@ -631,14 +631,31 @@ impl Drop for StopFinalizationGuard {
 }
 
 #[derive(Debug, PartialEq)]
-enum StopAdmissionError { Starting, Inactive, DifferentMeeting }
+enum StopAdmissionError { Starting, Inactive, DifferentMeeting, DifferentCapture }
 
+type CaptureGeneration = Arc<super::capture_lifecycle::CaptureGate>;
+
+#[cfg(any(test, knapsack_synthetic_qa))]
 fn admit_recording_stop(recording_state: &RecordingState, thread_id: u64) -> Result<StopFinalizationGuard, StopAdmissionError> {
+  admit_recording_stop_for_capture(recording_state, thread_id, None)
+}
+
+fn admit_recording_stop_for_capture(
+  recording_state: &RecordingState,
+  thread_id: u64,
+  expected_gate: Option<&CaptureGeneration>,
+) -> Result<StopFinalizationGuard, StopAdmissionError> {
   let _lifecycle_guard = RECORDING_LIFECYCLE_LOCK.lock().unwrap();
   if recording_state.is_starting.load(Ordering::Relaxed) { return Err(StopAdmissionError::Starting); }
   if !recording_state.is_recording.load(Ordering::Relaxed) { return Err(StopAdmissionError::Inactive); }
   if *recording_state.thread_id.lock().unwrap() != Some(thread_id) { return Err(StopAdmissionError::DifferentMeeting); }
-  if let Some(gate) = recording_state.capture_gate.lock().unwrap().as_ref() { gate.close(); }
+  let gate = recording_state.capture_gate.lock().unwrap();
+  if let Some(expected) = expected_gate {
+    if !gate.as_ref().is_some_and(|actual| Arc::ptr_eq(actual, expected)) {
+      return Err(StopAdmissionError::DifferentCapture);
+    }
+  }
+  if let Some(gate) = gate.as_ref() { gate.close(); }
   recording_state.is_stopping.store(true, Ordering::Relaxed);
   recording_state.is_recording.store(false, Ordering::Relaxed);
   Ok(StopFinalizationGuard { is_stopping: recording_state.is_stopping.clone() })
@@ -714,16 +731,25 @@ pub async fn stop_recording(
   _handle: Data<Arc<Handle>>,
   app_handle: Data<tauri::AppHandle>,
 ) -> HttpResponse {
+  finalize_recording(data.into_inner(), &recording_state, &app_handle, None).await
+}
+
+async fn finalize_recording(
+  data: StopRecordingRequest,
+  recording_state: &RecordingState,
+  app_handle: &tauri::AppHandle,
+  expected_gate: Option<&CaptureGeneration>,
+) -> HttpResponse {
   log::info!(
     "[recording] stop_recording: thread_id={} save_transcript={}",
     data.thread_id,
     data.save_transcript
   );
 
-  let _stop_finalization_guard = match admit_recording_stop(&recording_state, data.thread_id) {
+  let _stop_finalization_guard = match admit_recording_stop_for_capture(recording_state, data.thread_id, expected_gate) {
     Ok(guard) => guard,
     Err(StopAdmissionError::Starting) => return HttpResponse::Conflict().body("Recording is still starting. Try Stop again when startup finishes."),
-    Err(StopAdmissionError::DifferentMeeting) => return HttpResponse::Conflict().body("A different meeting is recording. Open the active meeting to stop it."),
+    Err(StopAdmissionError::DifferentMeeting | StopAdmissionError::DifferentCapture) => return HttpResponse::Conflict().body("The active recording changed. Open the active meeting to stop it."),
     Err(StopAdmissionError::Inactive) => {
       log::warn!("[recording] stop_recording called but no recording in progress");
       if let Some(window) = app_handle.get_window("recording-indicator") { let _ = window.hide(); }
@@ -1995,34 +2021,51 @@ async fn handle_stop_events(
     }
     return Ok(());
   }
-  let window = match app_handle.get_window(WINDOW_LABEL) {
-    Some(w) => w,
-    None => {
-      log::warn!("[recording] Main window not found during handle_stop_events");
-      return Err(Error::KSError("The recording window is unavailable. Reopen Knapsack and try Stop again.".into()));
-    }
+  let (thread_id, expected_gate) = {
+    let _lifecycle = RECORDING_LIFECYCLE_LOCK.lock().unwrap();
+    if !recording_state.capture_is_active() { return Ok(()); }
+    let thread_id = (*recording_state.thread_id.lock().unwrap())
+      .ok_or_else(|| Error::KSError("The active recording has no meeting identity.".into()))?;
+    let gate = recording_state.capture_gate.lock().unwrap().clone()
+      .ok_or_else(|| Error::KSError("The active recording has no capture identity.".into()))?;
+    (thread_id, gate)
   };
 
-  let active_thread_id = {
-    let thread_id_guard = recording_state.thread_id.lock().unwrap();
-    *thread_id_guard
-  };
-
-  let _ = window.emit("open_feed_item", json!({ "threadId": active_thread_id }));
-  focus_window(window.clone());
-  // Navigation and listener registration are asynchronous. Retry until the
-  // backend acknowledges Stop instead of dropping a one-shot UI event.
-  for _ in 0..10 {
-    if !recording_state.capture_is_active() {
-      return Ok(());
+  if let Some(window) = app_handle.get_window(WINDOW_LABEL) {
+    let _ = window.emit("open_feed_item", json!({ "threadId": thread_id }));
+    focus_window(window.clone());
+    // Prefer the existing Notes path so it can synthesize with the user's edits.
+    for _ in 0..10 {
+      if !recording_state.capture_is_active() { return Ok(()); }
+      let same_capture = recording_state.capture_gate.lock().unwrap()
+        .as_ref().is_some_and(|gate| Arc::ptr_eq(gate, &expected_gate));
+      if !same_capture {
+        return Err(Error::KSError("The active recording changed before Stop.".into()));
+      }
+      let _ = window.emit("stop_recording", json!({ "threadId": thread_id }));
+      sleep(Duration::from_millis(500)).await;
     }
-    let _ = window.emit("stop_recording", json!({ "threadId": active_thread_id }));
-    sleep(Duration::from_millis(500)).await;
   }
-  if recording_state.capture_is_active() {
-    Err(Error::KSError("The active meeting did not acknowledge Stop. Please try again.".into()))
-  } else {
+  if !recording_state.capture_is_active() { return Ok(()); }
+
+  // Do not require a mounted Notes view to stop collecting audio. The same
+  // finalizer preserves the in-app transcript; do not export it from this
+  // fallback without the view's save preference or start background inference.
+  log::warn!("[recording] Notes did not acknowledge Stop; finalizing the same capture locally");
+  let response = finalize_recording(
+    StopRecordingRequest { thread_id, event_id: 0, save_transcript: false },
+    recording_state,
+    app_handle,
+    Some(&expected_gate),
+  ).await;
+  if response.status().is_success() {
     Ok(())
+  } else if response.status() == actix_web::http::StatusCode::BAD_REQUEST
+    && !recording_state.capture_is_active() {
+    // The Notes handler won the stop race and owns finalization.
+    Ok(())
+  } else {
+    Err(Error::KSError("Could not finalize the recording locally. Open the meeting to check recovery.".into()))
   }
 }
 
@@ -2288,6 +2331,27 @@ mod tests {
   async fn native_capture_fixed_probe_is_safe_and_repeatable() {
     super::native_capture_probe().await.unwrap();
     super::native_capture_probe().await.unwrap();
+  }
+
+  #[test]
+  fn native_stop_fallback_rejects_replacement_capture_even_for_same_meeting() {
+    use crate::audio::capture_lifecycle::CaptureGate;
+    let state = RecordingState::default();
+    let stale = Arc::new(CaptureGate::new());
+    let current = Arc::new(CaptureGate::new());
+    *state.capture_gate.lock().unwrap() = Some(current.clone());
+    *state.thread_id.lock().unwrap() = Some(10);
+    state.is_recording.store(true, Ordering::Relaxed);
+    assert_eq!(
+      admit_recording_stop_for_capture(&state, 10, Some(&stale)).err(),
+      Some(StopAdmissionError::DifferentCapture),
+    );
+    assert!(current.enter().is_some());
+    assert!(state.is_recording.load(Ordering::Relaxed));
+    let guard = admit_recording_stop_for_capture(&state, 10, Some(&current)).unwrap();
+    assert!(current.enter().is_none());
+    assert!(!state.is_recording.load(Ordering::Relaxed));
+    drop(guard);
   }
 
   #[test]
