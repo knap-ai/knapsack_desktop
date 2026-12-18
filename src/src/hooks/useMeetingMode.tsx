@@ -3,7 +3,7 @@ import { runNotesGenerationOnce } from 'src/utils/notesGenerationAdmission'
 import { bindNotesSave as bindProfileNotesSave, BoundNotesSave } from 'src/utils/notesSave'
 import { getProfileRevision, PROFILE_CHANGED_EVENT } from 'src/utils/profileScope'
 import { CORRECTIONS_CHANGED, readCorrections, spellingContext } from 'src/utils/nameCorrections'
-import { meetingSpeakerIdentityPrompt, MeetingSpeakerIdentity } from 'src/utils/meetingSpeakerIdentity'
+import { clarifyGeneratedActionOwners, meetingSpeakerIdentityPrompt, MeetingSpeakerIdentity, transcriptForSpeakerAttribution } from 'src/utils/meetingSpeakerIdentity'
 import { capturePostMeetingSource } from 'src/utils/postMeetingSource'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
@@ -271,7 +271,7 @@ Use explicit transcript evidence to identify speakers. The roster alone does not
               semanticSearchQuery: '',
               documents: [],
               additionalDocuments: [
-                { title: 'Meeting Transcript', content: transcript.content },
+                { title: 'Meeting Transcript', content: transcriptForSpeakerAttribution(transcript.content || '') },
                 { title: 'User Notes', content: userNotes },
               ],
               // The legacy stream callback receives the complete response-so-far,
@@ -280,11 +280,11 @@ Use explicit transcript evidence to identify speakers. The roster alone does not
               messageStreamCallback: content => {
                 if (!current()) return
                 setSynthesisPhase('writing')
-                if(mode==='save')setStreamingMarkdown(normalizeMeetingNotesMarkdown(content))
+                if(mode==='save')setStreamingMarkdown(clarifyGeneratedActionOwners(normalizeMeetingNotesMarkdown(content)))
               },
               messageFinishCallback: async response => {
                 if (!current()) return response
-                const normalizedResponse = normalizeMeetingNotesMarkdown(response)
+                const normalizedResponse = clarifyGeneratedActionOwners(normalizeMeetingNotesMarkdown(response))
                 try {
                   if (!normalizedResponse.trim()) {
                     throw new Error('No notes were returned. Retry from the saved meeting.')

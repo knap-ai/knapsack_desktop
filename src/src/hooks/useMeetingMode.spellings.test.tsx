@@ -7,7 +7,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { useMeetingSynthesis } from './useMeetingMode'
 
 vi.mock('src/api/transcripts', () => ({
-  getTranscript: vi.fn(async () => ({ content: 'Knapsak met Jhon. Speaker A: I own pricing.' })),
+  getTranscript: vi.fn(async () => ({ content: 'Me: Knapsak met Jhon.\nThem: I own pricing.' })),
   deleteTranscript: vi.fn(),
 }))
 vi.mock('src/utils/KNLocalStorage', () => ({
@@ -63,7 +63,8 @@ it('adds relevant confirmed spellings and first-name attribution on synthesis an
   expect(first.prompt).toContain('"preferred":"Knapsack"')
   expect(first.prompt).toContain('verified first name "Élodie"')
   expect(first.prompt).toContain('Do not mechanically replace pronouns')
-  expect(first.additionalDocuments[0].content).toContain('Knapsak met Jhon')
+  expect(first.additionalDocuments[0].content).toBe('Local microphone: Knapsak met Jhon.\nRemote/system audio: I own pricing.')
+  expect(first.prompt).toContain('first-person commitment must not be assigned to the signed-in user')
   await act(async () => {
     writeCorrections('synthetic-user', [])
     await result!
