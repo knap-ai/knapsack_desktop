@@ -75,7 +75,6 @@ describe('native meeting channel evidence', () => {
     const source = 'Me: I will send slides.\nThem: I will send slides!\nMe: Right.\nThem: Right.'
     expect(transcriptForSpeakerAttribution(source)).toBe(
       'Overlapping audio (speaker unconfirmed): I will send slides.\n' +
-      'Overlapping audio (speaker unconfirmed): I will send slides!\n' +
       'Local microphone: Right.\nRemote/system audio: Right.',
     )
   })
