@@ -2379,6 +2379,7 @@ export default function ClawdChat({ belowHeader, onNotesEditRequest, active = tr
   const [voiceSessionOpen, setVoiceSessionOpen] = useState(false)
   const voiceSessionOpenRef = useRef(false)
   const [isSpeaking, setIsSpeaking] = useState(false)
+  const [voicePlaybackError, setVoicePlaybackError] = useState<string | null>(null)
   const [meetingQuietMode, setMeetingQuietMode] = useState(false)
   const [mediaRecorder, setMediaRecorder] = useState<MediaRecorder | null>(null)
   const [voiceEnabled, setVoiceEnabled] = useState(() => {
@@ -3056,9 +3057,11 @@ export default function ClawdChat({ belowHeader, onNotesEditRequest, active = tr
   // Stop any currently playing audio
   const stopCurrentAudio = useCallback(() => {
     voicePlaybackTokenRef.current += 1
+    setVoicePlaybackError(null)
     if (currentAudioRef.current) {
       currentAudioRef.current.pause()
       currentAudioRef.current.currentTime = 0
+      URL.revokeObjectURL(currentAudioRef.current.src)
       currentAudioRef.current = null
     }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -4682,16 +4685,17 @@ export default function ClawdChat({ belowHeader, onNotesEditRequest, active = tr
     }
   }, [])
 
-  const pushAssistant = useCallback(async (text: string) => {
+  const pushAssistant = useCallback(async (text: string, model?: string, shouldSpeak = true) => {
     if (!chatMountedRef.current) return
     surfaceMissingStudioConnector(text)
     setMsgs(prev => [
       ...prev,
-      { id: crypto.randomUUID(), role: 'assistant', text, ts: Date.now() },
+      { id: crypto.randomUUID(), role: 'assistant', text, ts: Date.now(), ...(model ? { model } : {}) },
     ])
     onAssistantMessage?.(chatId)
-    // Speak the response if voice output is enabled using OpenAI TTS
     if (
+      shouldSpeak &&
+      !privacyModeIsChanging() &&
       activeRef.current &&
       voiceSessionOpenRef.current &&
       localStorage.getItem(VOICE_MODE_STORAGE) === 'true' &&
@@ -4708,44 +4712,65 @@ export default function ClawdChat({ belowHeader, onNotesEditRequest, active = tr
         .replace(/!\[([^\]]*)\]\([^)]+\)/g, '')
         .slice(0, 1200)
 
+      const playbackIsCurrent = () =>
+        voicePlaybackTokenRef.current === playbackToken &&
+        activeRef.current &&
+        voiceSessionOpenRef.current &&
+        localStorage.getItem(VOICE_MODE_STORAGE) === 'true' &&
+        !meetingQuietModeRef.current &&
+        !privacyModeIsChanging()
+      const playbackUnavailable = (message: string) => {
+        if (playbackIsCurrent()) {
+          setVoicePlaybackError(message)
+          setIsSpeaking(false)
+        }
+      }
       const speakWithSystemVoice = async () => {
-        if (
-          !cleanText
-          || typeof window === 'undefined'
-          || !('speechSynthesis' in window)
-          || voicePlaybackTokenRef.current !== playbackToken
-          || !activeRef.current
-          || !voiceSessionOpenRef.current
-          || localStorage.getItem(VOICE_MODE_STORAGE) !== 'true'
-          || meetingQuietModeRef.current
-        ) return
+        if (!cleanText.trim() || !playbackIsCurrent()) return
+        const synth = typeof window !== 'undefined' ? window.speechSynthesis : undefined
+        if (!synth || typeof SpeechSynthesisUtterance === 'undefined') {
+          playbackUnavailable('Spoken replies are unavailable on this device. The full reply is above.')
+          return
+        }
         const utterance = new SpeechSynthesisUtterance(cleanText)
         if (privacyModeStatus().enabled) {
           const voice = await localSystemVoice()
-          if (voicePlaybackTokenRef.current !== playbackToken || !voiceSessionOpenRef.current) return
+          if (!playbackIsCurrent()) return
           if (!voice) {
-            logError(new Error('Spoken replies need an installed device voice. Add a voice in your system accessibility speech settings; text replies remain available.'), {}, true)
+            playbackUnavailable('Install a system voice to hear private replies. The full reply is above.')
             return // Never let the browser choose a remote voice in private mode.
           }
           utterance.voice = voice
         }
+        synth.cancel()
         currentSpeechRef.current = utterance
         utterance.onstart = () => {
-          if (currentSpeechRef.current === utterance) setIsSpeaking(true)
+          if (currentSpeechRef.current === utterance && playbackIsCurrent()) setIsSpeaking(true)
         }
-        utterance.onend = utterance.onerror = () => {
-          if (currentSpeechRef.current === utterance) {
-            currentSpeechRef.current = null
-            setIsSpeaking(false)
-          }
+        const finishSpeech = () => {
+          if (currentSpeechRef.current !== utterance) return false
+          currentSpeechRef.current = null
+          setIsSpeaking(false)
+          return true
         }
-        window.speechSynthesis.cancel()
-        window.speechSynthesis.speak(utterance)
+        utterance.onend = finishSpeech
+        const failSpeech = () => {
+          if (finishSpeech()) playbackUnavailable('Couldn’t play this reply. The full reply is above.')
+        }
+        utterance.onerror = failSpeech
+        try {
+          synth.speak(utterance)
+        } catch {
+          failSpeech()
+        }
       }
 
       // Use OpenAI TTS API for better quality
-      const storedKey = await getOpenAIKey()
-      if (storedKey && cleanText.length > 0 && !privacyModeStatus().enabled) {
+      if (!cleanText.trim()) return
+      const mayUseCloud = !privacyModeStatus().enabled
+      const storedKey = mayUseCloud ? await getOpenAIKey(() => playbackIsCurrent() && !privacyModeStatus().enabled) : null
+      if (!playbackIsCurrent()) return
+      if (storedKey && !privacyModeStatus().enabled) {
         fetch('https://api.openai.com/v1/audio/speech', {
           method: 'POST',
           headers: {
@@ -4764,34 +4789,28 @@ export default function ClawdChat({ belowHeader, onNotesEditRequest, active = tr
             return res.blob()
           })
           .then(blob => {
-            if (
-              voicePlaybackTokenRef.current !== playbackToken ||
-              !activeRef.current ||
-              !voiceSessionOpenRef.current ||
-              localStorage.getItem(VOICE_MODE_STORAGE) !== 'true' ||
-              meetingQuietModeRef.current
-            ) return
-            const audio = new Audio(URL.createObjectURL(blob))
-            // Set output device if supported and selected
+            if (!playbackIsCurrent() || privacyModeStatus().enabled) return
+            const audioUrl = URL.createObjectURL(blob)
+            const audio = new Audio(audioUrl)
             if (selectedOutputDevice && 'setSinkId' in audio) {
               (audio as any).setSinkId(selectedOutputDevice).catch(() => {})
             }
             currentAudioRef.current = audio
-            audio.play().then(() => {
-              if (currentAudioRef.current === audio) setIsSpeaking(true)
-            }).catch(() => {
-              if (currentAudioRef.current === audio) {
-                currentAudioRef.current = null
-                setIsSpeaking(false)
-              }
-              speakWithSystemVoice()
-            })
-            audio.onended = () => {
-              if (currentAudioRef.current === audio) {
-                currentAudioRef.current = null
-                setIsSpeaking(false)
-              }
+            const finishAudio = () => {
+              if (currentAudioRef.current !== audio) return false
+              currentAudioRef.current = null
+              URL.revokeObjectURL(audioUrl)
+              setIsSpeaking(false)
+              return true
             }
+            const fallBackToSystemVoice = () => {
+              if (finishAudio()) void speakWithSystemVoice()
+            }
+            audio.onended = finishAudio
+            audio.onerror = fallBackToSystemVoice
+            audio.play().then(() => {
+              if (currentAudioRef.current === audio && playbackIsCurrent()) setIsSpeaking(true)
+            }).catch(fallBackToSystemVoice)
           })
           .catch(err => {
             console.error('TTS error:', err)
@@ -4801,7 +4820,7 @@ export default function ClawdChat({ belowHeader, onNotesEditRequest, active = tr
         speakWithSystemVoice()
       }
     }
-  }, [voiceEnabled, stopCurrentAudio, selectedOutputDevice, onAssistantMessage, chatId, surfaceMissingStudioConnector])
+  }, [stopCurrentAudio, selectedOutputDevice, onAssistantMessage, chatId, surfaceMissingStudioConnector])
 
   useEffect(() => {
     if (ownsForeground) return
@@ -4923,10 +4942,13 @@ export default function ClawdChat({ belowHeader, onNotesEditRequest, active = tr
   }, [])
 
   useEffect(() => {
-    const onPrivacyChanging = () => startFreshInferenceSession(privacyInferenceBoundary())
+    const onPrivacyChanging = () => {
+      stopCurrentAudio()
+      startFreshInferenceSession(privacyInferenceBoundary())
+    }
     window.addEventListener('privacy-mode-changing', onPrivacyChanging)
     return () => window.removeEventListener('privacy-mode-changing', onPrivacyChanging)
-  }, [startFreshInferenceSession])
+  }, [startFreshInferenceSession, stopCurrentAudio])
 
   // Clear chat history and start fresh
   const clearHistory = useCallback(() => {
@@ -6149,19 +6171,11 @@ ${actualText}`
                     )
                   }
                 }
-                surfaceMissingStudioConnector(displayText)
-                setMsgs(prev => [
-                  ...prev,
-                  {
-                    id: crypto.randomUUID(),
-                    role: 'assistant',
-                    text: displayText,
-                    ts: Date.now(),
-                    model:
-                      agentOut.harness ??
-                      (agentOut.gateway ? 'gateway' : agentOut.model ?? 'direct'),
-                  },
-                ])
+                void pushAssistant(
+                  displayText,
+                  agentOut.harness ?? (agentOut.gateway ? 'gateway' : agentOut.model ?? 'direct'),
+                  !gatewayErrorReply,
+                )
                 if (!gatewayErrorReply) {
                   void trackPaidActivation('agent_chat')
                   void trackPrivacyUsageMilestones(
@@ -6177,7 +6191,6 @@ ${actualText}`
                     ),
                   )
                 }
-                onAssistantMessage?.(chatId)
               }
             } else {
               if (agentOut.noFallback) {
@@ -6252,10 +6265,7 @@ ${actualText}`
             const out = await res.json() as { ok?: boolean; reply?: string; error?: string; message?: string; model?: string; usage?: { inputTokens?: number; outputTokens?: number; costUsd?: number } }
             if (executionEpoch !== sharedChatEpoch.current || controller.signal.aborted) throw new DOMException('Conversation changed', 'AbortError')
             if (out.reply) {
-              setMsgs(prev => [
-                ...prev,
-                { id: crypto.randomUUID(), role: 'assistant', text: out.reply!, ts: Date.now(), model: out.model },
-              ])
+              void pushAssistant(out.reply, out.model, out.ok !== false)
               if (out.ok === true) {
                 void trackPaidActivation('direct_chat')
                 void trackPrivacyUsageMilestones(
@@ -6271,7 +6281,6 @@ ${actualText}`
                   ),
                 )
               }
-              onAssistantMessage?.(chatId)
               // Persist a summary so future sessions have cross-session context.
               if (!sharedScopeRef.current && !inferenceSession) saveAgentMemory(`knapsack-chat:${chatId}`, out.reply)
             } else {
@@ -6611,10 +6620,12 @@ ${actualText}`
   }, [msgs])
   const latestVoiceContext = useMemo(() => {
     const last = [...msgs].reverse().find(msg => msg.role === 'assistant' && msg.text.trim())
-    const clean = last?.text.replace(/\[[^\]]+\]\([^)]+\)|[*_~`#]/g, '').replace(/\s+/g, ' ').trim()
-    if (!clean) return 'Your conversation continues here.'
-    if (clean.startsWith('🎤') || clean.startsWith('⚠️') || clean.length <= 240) return clean
-    return `${clean.slice(0, 237).trimEnd()}…`
+    const clean = last?.text
+      .replace(/!\[[^\]]*\]\([^)]+\)/g, '')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/[*_~`#]/g, '')
+      .trim()
+    return clean || 'Your conversation continues here.'
   }, [msgs])
 
   return (
@@ -7424,7 +7435,7 @@ ${actualText}`
           <div className="ClawdVoiceSessionTop">
             <div className="ClawdVoiceSessionContext">
               <strong>{agentName || title}</strong>
-              <span>{latestVoiceContext}</span>
+              <span tabIndex={0} aria-label="Latest assistant reply">{latestVoiceContext}</span>
             </div>
             <button className="ClawdVoiceSessionClose" type="button" onClick={closeVoiceSession} aria-label="Close voice conversation"><XMarkIcon /></button>
           </div>
@@ -7432,8 +7443,8 @@ ${actualText}`
             <div className={`ClawdVoiceMark ${isRecording ? 'listening' : isSpeaking ? 'speaking' : ''}`} aria-hidden="true">
               <img src="/assets/images/knap-logo-medium.png" alt="" />
             </div>
-            <h2>{isStartingRecording ? 'Connecting microphone' : isRecording ? 'Listening' : isTranscribing ? 'Turning speech into text' : busy ? 'Thinking' : isSpeaking ? 'Speaking' : 'Ready when you are'}</h2>
-            <p>{isStartingRecording ? 'Allow microphone access if asked.' : isRecording ? 'Speak naturally. Pause to send, or tap Done.' : isTranscribing ? 'Your words will appear in this chat.' : busy ? 'Your request is in progress.' : 'The conversation stays in this chat.'}</p>
+            <h2>{isStartingRecording ? 'Connecting microphone' : isRecording ? 'Listening' : isTranscribing ? 'Turning speech into text' : busy ? 'Thinking' : isSpeaking ? 'Speaking' : voicePlaybackError ? 'Sound unavailable' : 'Ready when you are'}</h2>
+            <p>{isStartingRecording ? 'Allow microphone access if asked.' : isRecording ? 'Speak naturally. Pause to send, or tap Done.' : isTranscribing ? 'Your words will appear in this chat.' : busy ? 'Your request is in progress.' : voicePlaybackError || 'The conversation stays in this chat.'}</p>
           </div>
           <div className="ClawdVoiceSessionControls">
             <button type="button" onClick={closeVoiceSession} aria-label="Switch to typing" title="Switch to typing"><PencilSquareIcon /> <span>Type</span></button>
