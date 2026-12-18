@@ -44,7 +44,7 @@ function RecordingIndicator() {
   const previewScroll = useRef<HTMLDivElement>(null)
   const previewButton = useRef<HTMLButtonElement>(null)
   const followEnd = useRef(true)
-  const previewEligible = isActive && snapshotThread !== null && !isDragging && !stopPending
+  const previewEligible = isActive && snapshotThread !== null && !isDragging && !stopPending && !snapshotBusy
   const wantsPreview = previewEligible && !dismissed && (hovering || keyboardFocus || previewPinned)
   const previewVisible = previewEligible && previewPlacement !== null
   const previewLines = preview && preview.threadId === snapshotThread && preview.generation === captureGeneration ? preview.lines : []
@@ -199,6 +199,17 @@ function RecordingIndicator() {
     setSnapshotBusy(true)
     setSnapshotStatus('Select an area. Press Esc to cancel.')
     try {
+      if (previewVisible || wantsPreview) {
+        dismissPreview()
+        setPreviewPlacement(null)
+        setPreview(null)
+        // The native screenshot picker must never capture this transcript panel.
+        const close = previewQueue.current.then(async () => {
+          await invoke('set_recording_preview_open', { open: false })
+        })
+        previewQueue.current = close.catch(() => {})
+        await close
+      }
       const snapshot = await invoke('take_meeting_snapshot', { threadId: snapshotThread })
       setSnapshotStatus(snapshot ? 'Snapshot saved to this meeting on this Mac.' : '')
     } catch (error) {
@@ -230,7 +241,10 @@ function RecordingIndicator() {
       onMouseEnter={() => { setHovering(true); setDismissed(false) }}
       onMouseLeave={() => { setHovering(false); setIsDragging(false) }}
       onBlur={event => {
-        if (!event.currentTarget.contains(event.relatedTarget)) setKeyboardFocus(false)
+        if (!event.currentTarget.contains(event.relatedTarget)) {
+          setKeyboardFocus(false)
+          setPreviewPinned(false)
+        }
       }}
       onKeyDown={event => {
         if (event.key === 'Escape' && (previewVisible || wantsPreview)) {
