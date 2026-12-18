@@ -133,8 +133,8 @@ export async function isRecordingStatus() {
   return data as RecordingStatus
 }
 
-export async function getLiveTranscript(threadId: number): Promise<string> {
-  const response = await fetch(`${KN_API_LIVE_TRANSCRIPT}/${threadId}`)
+export async function getLiveTranscript(threadId: number, signal?: AbortSignal): Promise<string> {
+  const response = await fetch(`${KN_API_LIVE_TRANSCRIPT}/${threadId}`, { signal })
   if (!response.ok) return ''
   const data = await response.json()
   return typeof data?.content === 'string' ? data.content : ''

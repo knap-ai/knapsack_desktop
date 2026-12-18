@@ -46,6 +46,7 @@ mod qa_api;
 mod search;
 mod server;
 mod spotlight;
+mod recording_preview_geometry;
 mod transcribe;
 mod local_speech;
 mod user;
@@ -2149,6 +2150,8 @@ async fn run_app() {
       }
 
       let rec_indicator_window = rec_indicator_builder.build()?;
+      #[cfg(any(windows, target_os = "macos"))]
+      let _ = set_shadow(&rec_indicator_window, false);
 
       // Position the vertical pill at the right edge, centered on the monitor.
       if let Ok(Some(monitor)) = rec_indicator_window.current_monitor() {
@@ -2246,6 +2249,7 @@ async fn run_app() {
       spotlight::show_recording_indicator,
       spotlight::restore_recording_indicator,
       spotlight::hide_recording_indicator,
+      spotlight::set_recording_preview_open,
       meeting_snapshots::take_meeting_snapshot,
       meeting_snapshots::list_meeting_snapshots,
       meeting_snapshots::read_meeting_snapshot,

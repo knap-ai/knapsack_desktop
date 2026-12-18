@@ -6,9 +6,9 @@ const vm = require('node:vm')
 let ts
 try { ts = require('typescript') } catch { ts = require('../src-tauri/resources/clawdbot/node_modules/typescript') }
 
-function mountIndicator(initialStatus, { mac = false } = {}) {
+function mountIndicator(initialStatus, { mac = false, getTranscript = async () => '' } = {}) {
   let status = initialStatus
-  const values = [], effects = [], intervals = new Map(), calls = [], listeners = new Map()
+  const values = [], effects = [], intervals = new Map(), timeouts = new Map(), calls = [], reads = [], listeners = new Map()
   let cursor = 0, effectCursor = 0, intervalId = 0
   const react = {
     useState(initial) {
@@ -16,7 +16,12 @@ function mountIndicator(initialStatus, { mac = false } = {}) {
       if (!(index in values)) values[index] = initial
       return [values[index], value => { values[index] = typeof value === 'function' ? value(values[index]) : value }]
     },
-    useCallback(fn) { return fn },
+    useRef(value) { const index = cursor++; if (!(index in values)) values[index] = { current: value }; return values[index] },
+    useCallback(fn, deps) {
+      const index = cursor++, prev = values[index]
+      if (!prev || deps.length !== prev.deps.length || deps.some((value, i) => value !== prev.deps[i])) values[index] = { fn, deps }
+      return values[index].fn
+    },
     useEffect(fn, deps) {
       const index = effectCursor++, prev = effects[index]
       if (!prev || deps.some((value, i) => value !== prev.deps[i])) {
@@ -34,20 +39,32 @@ function mountIndicator(initialStatus, { mac = false } = {}) {
       if (name === 'react') return react
       if (name === 'react/jsx-runtime') return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) }
       if (name === '@tauri-apps/api/tauri') return { invoke: async (command, params) => {
+        if (command === 'set_recording_preview_open') {
+          calls.push([command, params.open])
+          return params.open ? { side: 'left', pillTop: 80, pillHeight: 146 } : null
+        }
         calls.push(params ? [command, params.threadId] : command)
         return command === 'take_meeting_snapshot' ? { id: 'synthetic' } : undefined
       } }
       if (name === 'src/components/molecules/MeetingSnapshots') return { SnapshotIcon: () => null, supportsMeetingSnapshots: () => mac }
       if (name === '@tauri-apps/api/event') return { listen: async (event, fn) => { listeners.set(event, fn); return () => listeners.delete(event) } }
       if (name === '@tauri-apps/api/window') return { appWindow: { startDragging() {} } }
-      if (name === 'src/api/recording') return { isRecordingStatus: async () => status }
+      if (name === 'src/api/recording') return {
+        isRecordingStatus: async () => status,
+        getLiveTranscript: async (id, signal) => { reads.push(id); return getTranscript(id, signal) },
+      }
       throw new Error(name)
     },
     setInterval(fn) { intervals.set(++intervalId, fn); return intervalId },
     clearInterval(id) { intervals.delete(id) },
+    setTimeout(fn) { timeouts.set(++intervalId, fn); return intervalId },
+    clearTimeout(id) { timeouts.delete(id) },
+    AbortController,
   })
   const render = () => { cursor = effectCursor = 0; return exports.default() }
-  return { calls, intervals, render, listeners, setStatus(next) { status = next } }
+  return { calls, intervals, render, listeners, reads, setStatus(next) { status = next },
+    runTimers() { for (const [id, fn] of timeouts) { timeouts.delete(id); fn() } },
+  }
 }
 const flush = () => new Promise(resolve => setImmediate(resolve))
 function findButton(node, predicate = () => true) {
@@ -79,7 +96,7 @@ test('capture starts the timer; stopping or failed startup hides it and stops ti
 test('Stop invokes the native active-meeting route without a mounted meeting listener', async () => {
   const app = mountIndicator({ success: true, isRecording: true, threadId: 42 })
   app.render(); await flush()
-  const button = findButton(app.render())
+  const button = findButton(app.render(), node => node.props['aria-label'] === 'Stop recording')
   await button.props.onClick({ stopPropagation() {} })
   assert.deepEqual(app.calls, ['emit_stop_events'])
 })
@@ -157,4 +174,106 @@ test('snapshot requires an active Mac meeting and forwards its exact thread', as
   app.setStatus({ success: true, isRecording: false, threadId: 42 })
   await [...app.intervals.values()][0]()
   assert.equal(snapshotButton(app.render()), undefined)
+})
+
+
+function findNode(node, predicate) {
+  if (!node || typeof node !== 'object') return undefined
+  if (predicate(node)) return node
+  return [node.props?.children].flat(Infinity).map(child => findNode(child, predicate)).find(Boolean)
+}
+const panel = node => findNode(node, child => child.props?.id === 'recording-live-transcript')
+const contains = (node, value) => [node?.props?.children].flat(Infinity).some(child => child === value || containsChild(child, value))
+const containsChild = (node, value) => node != null && typeof node === 'object' && contains(node, value)
+
+test('hover opens the adjacent panel and reads only the active meeting, without guessing speaker names', async () => {
+  const app = mountIndicator({ isRecording: true, threadId: 42 }, {
+    getTranscript: async () => 'Me: Local mic fixture\nThem: Remote audio fixture',
+  })
+  app.render(); await flush()
+  const before = app.render()
+  assert.equal(panel(before), undefined)
+  assert.deepEqual(app.reads, [])
+  before.props.onMouseEnter()
+  app.render(); app.runTimers(); await flush()
+  const layout = app.render(); await flush()
+  assert.match(panel(layout).props.className, /--left$/)
+  assert.deepEqual(app.reads, [42])
+  const content = panel(app.render())
+  assert.ok(contains(content, 'Your mic'))
+  assert.ok(contains(content, 'Meeting audio'))
+  assert.ok(contains(content, 'Remote audio fixture'))
+  app.render().props.onMouseLeave()
+  const gap = app.render()
+  assert.ok(panel(gap), 'keep panel alive while moving from pill to preview')
+  gap.props.onMouseEnter()
+  app.render(); app.runTimers(); await flush()
+  assert.ok(panel(app.render()), 're-entering keeps the same preview open')
+  app.render().props.onMouseLeave()
+  app.render(); app.runTimers(); await flush()
+  assert.equal(panel(app.render()), undefined)
+  assert.equal(app.calls.at(-1)[1], false)
+})
+
+test('capture end hides the panel and discards delayed transcript content', async () => {
+  let finish
+  let activeSignal
+  const app = mountIndicator({ isRecording: true, threadId: 42 }, {
+    getTranscript: async (_id, signal) => {
+      activeSignal = signal
+      return await new Promise(resolve => { finish = resolve })
+    },
+  })
+  app.render(); await flush()
+  app.render().props.onMouseEnter()
+  app.render(); app.runTimers(); await flush(); app.render()
+  assert.ok(panel(app.render()))
+  app.listeners.get('recording-indicator-hide')()
+  assert.equal(panel(app.render()), undefined)
+  assert.equal(activeSignal.aborted, true)
+  finish('Me: Stale fixture from the previous recording')
+  await flush()
+  assert.equal(panel(app.render()), undefined)
+})
+
+test('recording animation honors reduced motion and the pill keeps keyboard focus affordances', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../src/components/molecules/RecordingIndicator/index.tsx'), 'utf8')
+  assert.match(source, /isActive \? 'RecordingPillPulse'/)
+  assert.match(source, /prefers-reduced-motion: reduce[\s\S]*?RecordingPillPulse, \.RecordingPillWave \{ animation: none/)
+  assert.match(source, /button:focus-visible/)
+  assert.doesNotMatch(source, /0 0 0 1px rgba\(0,0,0/)
+})
+
+test('keyboard focus opens the backpack preview and Escape closes it without stopping capture', async () => {
+  const app = mountIndicator({ isRecording: true, threadId: 42 })
+  app.render(); await flush()
+  const logo = findButton(app.render(), button => button.props['aria-label'] === 'Live recording transcript')
+  logo.props.onFocus({ currentTarget: { matches: selector => selector === ':focus-visible' } })
+  app.render(); app.runTimers(); await flush()
+  const opened = app.render()
+  assert.ok(panel(opened))
+  assert.ok(findButton(opened, button => button.props['aria-label'] === 'Live recording transcript').props['aria-expanded'])
+  let handled = false
+  opened.props.onKeyDown({ key: 'Escape', preventDefault() { handled = true } })
+  app.render(); app.runTimers(); await flush()
+  assert.equal(handled, true)
+  assert.equal(panel(app.render()), undefined)
+  assert.equal(app.calls.includes('emit_stop_events'), false)
+})
+
+test('native preview geometry works on both edges and negative-origin displays', t => {
+  const { spawnSync } = require('node:child_process')
+  if (spawnSync('rustc', ['--version']).status !== 0) { t.skip('Rust toolchain is not installed'); return }
+  const os = require('node:os')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'recording-preview-geometry-'))
+  try {
+    const binary = path.join(dir, process.platform === 'win32' ? 'geometry.exe' : 'geometry')
+    const source = path.join(__dirname, '../src-tauri/src/recording_preview_geometry.rs')
+    const build = spawnSync('rustc', ['--edition=2021', '--test', source, '-o', binary], { encoding: 'utf8' })
+    assert.equal(build.status, 0, build.stderr)
+    const run = spawnSync(binary, [], { encoding: 'utf8' })
+    assert.equal(run.status, 0, run.stdout + run.stderr)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })

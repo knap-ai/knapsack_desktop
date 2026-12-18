@@ -116,6 +116,78 @@ pub fn toggle_overlay_window(app_handle: AppHandle<Wry>) {
 
 // ── Recording indicator floating pill commands ──
 
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingPreviewPlacement {
+  side: &'static str,
+  pill_top: f64,
+  pill_height: f64,
+}
+
+type RecordingPillAnchor = (
+  tauri::PhysicalPosition<i32>,
+  tauri::PhysicalSize<u32>,
+  RecordingPreviewPlacement,
+);
+static RECORDING_PREVIEW_ANCHOR: std::sync::Mutex<Option<RecordingPillAnchor>> =
+  std::sync::Mutex::new(None);
+
+#[tauri::command]
+pub fn set_recording_preview_open(
+  window: tauri::Window<Wry>,
+  open: bool,
+) -> Result<Option<RecordingPreviewPlacement>, String> {
+  use crate::recording_preview_geometry::{recording_preview_layout, Rectangle};
+  if window.label() != "recording-indicator" {
+    return Err("Only the recording indicator can resize its transcript preview".into());
+  }
+  let mut anchor = RECORDING_PREVIEW_ANCHOR.lock().map_err(|_| "Preview layout is unavailable")?;
+  if !open {
+    if let Some((position, size, _)) = *anchor {
+      window.set_size(tauri::Size::Physical(size)).map_err(|e| e.to_string())?;
+      window.set_position(tauri::Position::Physical(position)).map_err(|e| e.to_string())?;
+      *anchor = None;
+    }
+    return Ok(None);
+  }
+  if !window.state::<crate::RecordingState>().capture_is_active() {
+    return Ok(None);
+  }
+  if let Some((_, _, placement)) = *anchor {
+    return Ok(Some(placement));
+  }
+  let Some(monitor) = window.current_monitor().map_err(|e| e.to_string())? else {
+    return Ok(None);
+  };
+  let position = window.outer_position().map_err(|e| e.to_string())?;
+  let size = window.inner_size().map_err(|e| e.to_string())?;
+  let scale = monitor.scale_factor();
+  let pill = Rectangle { x: position.x, y: position.y, width: size.width as i32, height: size.height as i32 };
+  let screen = Rectangle {
+    x: monitor.position().x,
+    y: monitor.position().y,
+    width: monitor.size().width as i32,
+    height: monitor.size().height as i32,
+  };
+  let Some(layout) = recording_preview_layout(pill, screen, (300.0 * scale).round() as i32, (305.0 * scale).round() as i32) else {
+    return Ok(None);
+  };
+  let placement = RecordingPreviewPlacement {
+    side: if layout.opens_left { "left" } else { "right" },
+    pill_top: f64::from(layout.pill_top) / scale,
+    pill_height: f64::from(size.height) / scale,
+  };
+  let bounds = layout.bounds;
+  window.set_size(tauri::Size::Physical(tauri::PhysicalSize::new(bounds.width as u32, bounds.height as u32)))
+    .map_err(|e| e.to_string())?;
+  if let Err(error) = window.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(bounds.x, bounds.y))) {
+    let _ = window.set_size(tauri::Size::Physical(size));
+    return Err(error.to_string());
+  }
+  *anchor = Some((position, size, placement));
+  Ok(Some(placement))
+}
+
 #[tauri::command]
 pub fn show_recording_indicator(app_handle: AppHandle<Wry>) {
   if let Some(window) = app_handle.get_window("recording-indicator") {
@@ -123,6 +195,7 @@ pub fn show_recording_indicator(app_handle: AppHandle<Wry>) {
       let _ = window.hide();
       return;
     }
+    let _ = set_recording_preview_open(window.clone(), false);
     window.show().expect("Failed to show recording indicator");
     window
       .emit("recording-indicator-show", {})
@@ -147,6 +220,7 @@ pub fn restore_recording_indicator(app_handle: AppHandle<Wry>) {
 #[tauri::command]
 pub fn hide_recording_indicator(app_handle: AppHandle<Wry>) {
   if let Some(window) = app_handle.get_window("recording-indicator") {
+    let _ = set_recording_preview_open(window.clone(), false);
     window.hide().expect("Failed to hide recording indicator");
   }
 }
