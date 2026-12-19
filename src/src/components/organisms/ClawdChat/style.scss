@@ -152,6 +152,8 @@
   color: #292d32;
   background: #fdfcfb;
   box-sizing: border-box;
+  gap: 12px;
+  overflow-y: auto;
 }
 
 .ClawdVoiceSessionTop,
@@ -178,18 +180,30 @@
     color: #747980;
     font-size: 12px;
     line-height: 1.35;
+    max-height: 26vh;
+    overflow-y: auto;
     overflow-wrap: anywhere;
-    white-space: normal;
+    white-space: pre-wrap;
   }
 }
 
 .ClawdVoiceSessionTop button,
-.ClawdVoiceSessionControls button {
+.ClawdVoiceSessionControls button,
+.ClawdVoiceSessionCenter button {
   border: 1px solid #e8e7e5;
   color: #30343b;
   background: #fff;
   cursor: pointer;
   box-shadow: 0 5px 22px rgba(35, 39, 47, 0.08);
+}
+
+.ClawdVoiceSessionCenter button {
+  margin-top: 4px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
 }
 
 // Meeting chat can be docked into a short sheet. Keep every voice control in
