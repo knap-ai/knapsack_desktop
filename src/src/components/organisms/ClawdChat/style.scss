@@ -188,12 +188,22 @@
 }
 
 .ClawdVoiceSessionTop button,
-.ClawdVoiceSessionControls button {
+.ClawdVoiceSessionControls button,
+.ClawdVoiceSessionCenter button {
   border: 1px solid #e8e7e5;
   color: #30343b;
   background: #fff;
   cursor: pointer;
   box-shadow: 0 5px 22px rgba(35, 39, 47, 0.08);
+}
+
+.ClawdVoiceSessionCenter button {
+  margin-top: 4px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
 }
 
 // Meeting chat can be docked into a short sheet. Keep every voice control in
