@@ -10058,6 +10058,9 @@ pub struct SetApiKeyRequest {
   /// Preferred coding CLI agent: "claude", "codex", "antigravity", "gemini", or "opencode".
   /// When provided alongside or without a key change, updates the stored preference.
   pub preferred_coding_agent: Option<String>,
+  /// A Desktop privacy switch waits for inference, not unrelated messaging channels.
+  #[serde(default)]
+  pub inference_only: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -10437,12 +10440,20 @@ pub async fn set_api_key(
         }
       }
     }
-    let (gateway_ready, channel_ready, fallback_ready) = gateway_ready_with_fallback(
-      &tokens.gateway_token,
-      PROVIDER_RESTART_GATEWAY_READY_BUDGET_MS,
-      PROVIDER_RESTART_CHANNEL_READY_BUDGET_MS,
-    )
-    .await;
+    let (gateway_ready, channel_ready, fallback_ready) = if payload.inference_only {
+      // Do not treat an open port as route readiness or wait on Slack/other channels.
+      let ready = crate::clawd::gateway_supervisor::wait_for_gateway_ready(
+        &tokens.gateway_token,
+        PROVIDER_RESTART_GATEWAY_READY_BUDGET_MS,
+      ).await;
+      (ready, true, false)
+    } else {
+      gateway_ready_with_fallback(
+        &tokens.gateway_token,
+        PROVIDER_RESTART_GATEWAY_READY_BUDGET_MS,
+        PROVIDER_RESTART_CHANNEL_READY_BUDGET_MS,
+      ).await
+    };
     if !gateway_ready {
       return HttpResponse::ServiceUnavailable().json(SetApiKeyResponse {
         success: false,
@@ -11124,6 +11135,23 @@ pub struct OllamaConfigRequest {
   pub api_key: Option<String>,
   pub model: Option<String>,
   pub base_url: Option<String>,
+  /// Select the validated local model in the same operation as configuration.
+  #[serde(default)]
+  pub activate: bool,
+}
+
+fn activate_local_ollama_for_privacy(requested: bool, enabled: bool, cloud: bool, local_only: bool) -> bool {
+  requested && enabled && !cloud && local_only
+}
+
+#[cfg(test)]
+#[test]
+fn explicit_ollama_activation_requires_an_enabled_local_route_and_local_policy() {
+  assert!(activate_local_ollama_for_privacy(true, true, false, true));
+  assert!(!activate_local_ollama_for_privacy(false, true, false, true));
+  assert!(!activate_local_ollama_for_privacy(true, false, false, true));
+  assert!(!activate_local_ollama_for_privacy(true, true, true, true));
+  assert!(!activate_local_ollama_for_privacy(true, true, false, false));
 }
 
 fn parse_ollama_num_ctx(parameters: &str) -> Option<u64> {
@@ -11776,7 +11804,13 @@ pub async fn ollama_configure(
     }
   }
 
-  sync_active_provider_for_ollama_toggle(&mut tokens, payload.enabled);
+  if activate_local_ollama_for_privacy(
+    payload.activate, payload.enabled, cloud, crate::privacy_mode::is_local_only(),
+  ) {
+    tokens.active_provider = Some("ollama".to_string());
+  } else {
+    sync_active_provider_for_ollama_toggle(&mut tokens, payload.enabled);
+  }
 
   if let Err(e) = save_tokens(&app_handle, &tokens) {
     return HttpResponse::InternalServerError().json(SetApiKeyResponse {
