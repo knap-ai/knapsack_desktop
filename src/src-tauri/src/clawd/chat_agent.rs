@@ -653,6 +653,21 @@ fn is_local_ollama_endpoint(base_url: &str) -> bool {
   }
 }
 
+/// Native OpenAI Chat Completions requires reasoning disabled for tool calls
+/// on these routes. Keep the tool list, and do not modify alternative hosts.
+fn apply_openai_tool_request_compat(base_url: &str, model: &str, body: &mut JsonValue) {
+  if base_url.trim_end_matches('/') != "https://api.openai.com/v1"
+    || !matches!(model, "gpt-5.6" | "gpt-5.6-sol")
+    || !body["tools"].as_array().is_some_and(|tools| !tools.is_empty())
+  {
+    return;
+  }
+  body["reasoning_effort"] = json!("none");
+  if let Some(fields) = body.as_object_mut() {
+    fields.remove("temperature");
+  }
+}
+
 pub async fn openai_compatible_chat(
   api_key: &str,
   model: &str,
@@ -751,6 +766,8 @@ pub async fn openai_compatible_chat(
   if let Some(t) = temperature {
     body["temperature"] = json!(t);
   }
+
+  apply_openai_tool_request_compat(base_url, model, &mut body);
 
   // Retry logic for rate limits
   let max_retries = 3;
@@ -1818,6 +1835,42 @@ pub fn parse_args_map(args: &str) -> HashMap<String, JsonValue> {
 
 #[cfg(test)]
 mod tests {
+  #[test]
+  fn openai_tool_compat_retains_tools_and_only_changes_affected_native_routes() {
+    use serde_json::json;
+    let original = json!({
+      "tools": [{"type":"function","function":{"name":"lookup"}}],
+      "tool_choice": "auto",
+      "temperature": 0.2,
+      "messages": [{"role":"user","content":"Synthetic QA"}],
+    });
+    for model in ["gpt-5.6", "gpt-5.6-sol"] {
+      let mut body = original.clone();
+      super::apply_openai_tool_request_compat("https://api.openai.com/v1", model, &mut body);
+      assert_eq!(body["reasoning_effort"], "none");
+      assert!(body.get("temperature").is_none());
+      for key in ["tools", "tool_choice", "messages"] {
+        assert_eq!(body[key], original[key]);
+      }
+    }
+    for (url, model) in [
+      ("https://api.openai.com/v1", "gpt-6"),
+      ("https://api.openai.com/v1", "gpt-6-astra"),
+      ("https://api.openai.com/v1", "gpt-6.3-astra"),
+      ("https://api.openai.com/v1", "gpt-5-mini"),
+      ("https://api.example.test/v1", "gpt-5.6-sol"),
+      ("http://127.0.0.1:11434/v1", "gpt-5.6"),
+    ] {
+      let mut body = original.clone();
+      super::apply_openai_tool_request_compat(url, model, &mut body);
+      assert_eq!(body, original);
+    }
+    let mut text_only = json!({"messages": [], "temperature": 0.2});
+    let expected = text_only.clone();
+    super::apply_openai_tool_request_compat("https://api.openai.com/v1", "gpt-5.6", &mut text_only);
+    assert_eq!(text_only, expected);
+  }
+
   #[test]
   fn serialized_tool_attempt_is_not_a_finished_answer() {
     assert!(super::is_serialized_tool_attempt(r#"{"name":"list_connector_tools","arguments":{"connector_name":"Slack"}}"#));
