@@ -32,10 +32,23 @@ const directory = path.join(__dirname, '..', 'src/components/organisms/ClawdChat
 const chat = readFileSync(path.join(directory, 'index.tsx'), 'utf8')
 const styles = readFileSync(path.join(directory, 'style.scss'), 'utf8')
 
-const declaration = chat.slice(
-  chat.indexOf('  const pushAssistant = useCallback'),
-  chat.indexOf('  useEffect(() => {\n    if (ownsForeground) return\n    endVoiceCapture()'),
+function extract(source, startMarker, endMarker) {
+  const normalized = source.replace(/\r\n/g, '\n')
+  const start = normalized.indexOf(startMarker)
+  const end = normalized.indexOf(endMarker, start + startMarker.length)
+  assert.ok(start >= 0 && end > start, `Could not isolate ${startMarker}`)
+  return normalized.slice(start, end)
+}
+const extractPlayback = source => extract(source,
+  '  const pushAssistant = useCallback',
+  '  useEffect(() => {\n    if (ownsForeground) return\n    endVoiceCapture()',
 )
+const declaration = extractPlayback(chat)
+
+test('playback test extractor handles Windows CRLF and rejects missing bounds', () => {
+  assert.equal(extractPlayback(chat.replace(/\r?\n/g, '\r\n')), declaration)
+  assert.throws(() => extractPlayback('  const pushAssistant = useCallback'), /Could not isolate/)
+})
 const pause = () => new Promise(resolve => setImmediate(resolve))
 const ref = current => ({ current })
 
@@ -99,7 +112,7 @@ test('real gateway and direct model replies use one append-and-speak entry point
 })
 
 test('voice overlay renders the complete latest reply with scroll room', () => {
-  const declaration = chat.slice(chat.indexOf('  const latestVoiceContext = useMemo('), chat.indexOf('\n\n  return (\n    <div className={`ClawdChatRoot'))
+  const declaration = extract(chat, '  const latestVoiceContext = useMemo(', '\n\n  return (\n    <div className={`ClawdChatRoot')
   const value = new Function('msgs', 'useMemo', declaration + '\nreturn latestVoiceContext')
   const longReply = 'A long reply. '.repeat(36) + '\n\nLast paragraph with [a source](https://example.test). Final sentence.'
   assert.equal(value([{ role: 'assistant', text: longReply }], run => run()), longReply.replace('[a source](https://example.test)', 'a source'))
@@ -165,4 +178,40 @@ test('closing, muting, switching privacy, and failed gateway replies don’t sta
     assert.deepEqual(result.state.cloud, [])
     assert.equal(result.state.stored.length, 1)
   }
+})
+
+test('voice credentials retry startup, preserve cached providers and distinguish warmup from missing providers', async () => {
+  const source = extract(chat, 'class SpeechCredentialServiceStartingError', 'const OPENAI_MODEL_STORAGE')
+  let outcomes = [], calls = 0
+  const waits = []
+  const apiGet = async () => {
+    calls++
+    const value = outcomes.shift()
+    if (value instanceof Error) throw value
+    return value
+  }
+  const compile = new Function('apiGet', 'speechCandidates', 'window',
+    'let _cachedSpeechToTextAuth = null, _cachedSpeechToTextAuthCandidates = [];\n' +
+    stripTypeScriptTypes(source) + '\nreturn { getSpeechToTextAuthCandidates, SpeechCredentialServiceStartingError }')
+  const { getSpeechToTextAuthCandidates: get, SpeechCredentialServiceStartingError } = compile(
+    apiGet, value => value, { setTimeout: (resume, ms) => { waits.push(ms); resume() } },
+  )
+  const transient = new Error('fixture startup failure')
+  const saved = [{ provider: 'openai' }]
+  outcomes = [transient, transient, saved]
+  assert.deepEqual(await get(), saved)
+  assert.equal(calls, 3)
+  assert.deepEqual(waits, [250, 500])
+
+  outcomes = [transient, transient, transient]
+  assert.deepEqual(await get(), saved)
+  assert.equal(calls, 6)
+  outcomes = [[]]
+  assert.deepEqual(await get(), [])
+  outcomes = [transient, transient, transient]
+  await assert.rejects(get, SpeechCredentialServiceStartingError)
+  assert.equal(calls, 10)
+
+  const entry = extract(chat, '  const transcribeAudio = useCallback', '  // Check whether the currently selected model supports vision')
+  assert.match(entry, /e instanceof SpeechCredentialServiceStartingError[\s\S]*?Try again in a moment, or type instead/)
 })

@@ -67,7 +67,7 @@ test('voice transcription retries the local key service and does not claim a sav
   assert.match(source, /for \(let attempt = 0; attempt < 3; attempt \+= 1\)/)
   assert.match(source, /_cachedSpeechToTextAuthCandidates = candidates/)
   assert.match(source, /if \(_cachedSpeechToTextAuthCandidates\.length > 0\)/)
-  assert.match(source, /Voice input is waiting for Knapsack to finish starting\. Your saved API key is still available/)
+  assert.match(source, /Voice input is waiting for Knapsack to finish starting[\s\S]*?Try again in a moment, or type instead/)
 })
 
 test('macOS tap exclusions use Core Audio process objects rather than Unix PIDs', () => {

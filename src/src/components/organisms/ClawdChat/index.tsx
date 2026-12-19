@@ -671,8 +671,9 @@ async function getOpenAIKey(isCurrent: () => boolean = () => true): Promise<stri
   return null
 }
 
+class SpeechCredentialServiceStartingError extends Error {}
+
 async function getSpeechToTextAuthCandidates(): Promise<SpeechToTextAuth[]> {
-  let lastError: unknown = null
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       const resp = await apiGet<GetApiKeyPayload>('/api/clawd/service/get-api-key', { timeoutMs: 4000 })
@@ -682,8 +683,7 @@ async function getSpeechToTextAuthCandidates(): Promise<SpeechToTextAuth[]> {
       }
       _cachedSpeechToTextAuthCandidates = candidates
       return candidates
-    } catch (error) {
-      lastError = error
+    } catch {
       if (attempt < 2) await new Promise(resolve => window.setTimeout(resolve, 250 * (attempt + 1)))
     }
   }
@@ -691,7 +691,7 @@ async function getSpeechToTextAuthCandidates(): Promise<SpeechToTextAuth[]> {
   if (_cachedSpeechToTextAuthCandidates.length > 0) {
     return [..._cachedSpeechToTextAuthCandidates]
   }
-  throw lastError instanceof Error ? lastError : new Error('Local credential service unavailable')
+  throw new SpeechCredentialServiceStartingError()
 }
 
 const OPENAI_MODEL_STORAGE = 'moltbot_openai_model'
@@ -3370,6 +3370,8 @@ export default function ClawdChat({ belowHeader, onNotesEditRequest, active = tr
       const detail = String(e?.message || e).toLowerCase()
       if (privacyModeStatus().enabled) {
         setVoiceInputIssue({ title: 'On-device speech unavailable', detail: 'Check local speech in Privacy settings, or type instead. No audio was sent to a cloud provider.', setup: true })
+      } else if (e instanceof SpeechCredentialServiceStartingError) {
+        setVoiceInputIssue({ title: 'Voice input is waiting for Knapsack to finish starting', detail: 'Try again in a moment, or type instead.' })
       } else if (detail.includes('http 429')) {
         setVoiceInputIssue({ title: 'Speech-to-text hit a provider limit', detail: 'Wait a moment or check usage limits in Settings → AI Provider. You can still type.' })
       } else if (detail.includes('http 401') || detail.includes('http 403')) {
