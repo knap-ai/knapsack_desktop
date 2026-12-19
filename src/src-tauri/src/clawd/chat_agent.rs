@@ -657,7 +657,7 @@ fn is_local_ollama_endpoint(base_url: &str) -> bool {
 /// on these routes. Keep the tool list, and do not modify alternative hosts.
 fn apply_openai_tool_request_compat(base_url: &str, model: &str, body: &mut JsonValue) {
   if base_url.trim_end_matches('/') != "https://api.openai.com/v1"
-    || !matches!(model, "gpt-6-astra" | "gpt-5.6")
+    || !matches!(model, "gpt-5.6" | "gpt-5.6-sol")
     || !body["tools"].as_array().is_some_and(|tools| !tools.is_empty())
   {
     return;
@@ -1844,7 +1844,7 @@ mod tests {
       "temperature": 0.2,
       "messages": [{"role":"user","content":"Synthetic QA"}],
     });
-    for model in ["gpt-6-astra", "gpt-5.6"] {
+    for model in ["gpt-5.6", "gpt-5.6-sol"] {
       let mut body = original.clone();
       super::apply_openai_tool_request_compat("https://api.openai.com/v1", model, &mut body);
       assert_eq!(body["reasoning_effort"], "none");
@@ -1855,8 +1855,10 @@ mod tests {
     }
     for (url, model) in [
       ("https://api.openai.com/v1", "gpt-6"),
+      ("https://api.openai.com/v1", "gpt-6-astra"),
+      ("https://api.openai.com/v1", "gpt-6.3-astra"),
       ("https://api.openai.com/v1", "gpt-5-mini"),
-      ("https://api.example.test/v1", "gpt-6-astra"),
+      ("https://api.example.test/v1", "gpt-5.6-sol"),
       ("http://127.0.0.1:11434/v1", "gpt-5.6"),
     ] {
       let mut body = original.clone();
