@@ -70,8 +70,9 @@ function setup(options = {}) {
     privacyModeStatus: () => ({ enabled: Boolean(options.private) }),
     activeRef: ref(true),
     voiceSessionOpenRef: session,
-    localStorage: { getItem: () => options.muted ? 'false' : 'true' },
+    localStorage: { getItem: key => key === 'provider-fixture' ? options.provider || 'knapsack' : options.muted ? 'false' : 'true' },
     VOICE_MODE_STORAGE: 'voice-fixture',
+    ACTIVE_PROVIDER_STORAGE: 'provider-fixture',
     meetingQuietModeRef: ref(Boolean(options.quiet)),
     stopCurrentAudio: () => { playbackToken.current++; state.errors.push(null) },
     voicePlaybackTokenRef: playbackToken,
@@ -80,8 +81,10 @@ function setup(options = {}) {
     window: { speechSynthesis: { cancel: () => {}, speak: utterance => {
       state.spoken.push(utterance)
       if (options.speechError) utterance.onerror()
-      else utterance.onstart()
+      else if (!options.noStart) utterance.onstart()
     } } },
+    setTimeout: callback => { state.watchdog = callback; return 1 },
+    clearTimeout: () => { state.watchdog = null },
     SpeechSynthesisUtterance: class { constructor(text) { this.text = text } },
     localSystemVoice: async () => options.noLocalVoice ? undefined : localVoice,
     currentSpeechRef: currentSpeech,
@@ -108,7 +111,7 @@ function setup(options = {}) {
 
 test('real gateway and direct model replies use one append-and-speak entry point', () => {
   assert.match(chat, /void pushAssistant\(\s*displayText,\s*agentOut.harness[\s\S]*?!gatewayErrorReply,/)
-  assert.match(chat, /if \(out.reply\) \{\s*void pushAssistant\(out.reply, out.model, out.ok !== false\)/)
+  assert.match(chat, /if \(out.reply\) \{\s*void pushAssistant\(out.reply, out.model, out.ok !== false, providerAtSend\)/)
 })
 
 test('voice overlay renders the complete latest reply with scroll room', () => {
@@ -137,8 +140,8 @@ test('model reply persists once and plays the full fixture via native speech whe
 
 test('private speech uses a local voice only and missing/failed audio is shown', async () => {
   const getKey = () => { throw Error('must not request a key in Privacy Mode') }
-  const good = setup({ private: true, getKey })
-  await good.push('Local only')
+  const good = setup({ private: true, provider: 'openai', getKey })
+  await good.push('Local only', 'fixture-model', true, 'openai')
   await pause()
   assert.equal(good.state.spoken[0].voice, good.localVoice)
   assert.deepEqual(good.state.cloud, [])
@@ -155,8 +158,8 @@ test('private speech uses a local voice only and missing/failed audio is shown',
 
 test('billed voice fallback works on HTTP or playback errors without duplicate speech', async () => {
   for (const failure of ['networkError', 'playError']) {
-    const { push, state } = setup({ key: 'fixture-key', [failure]: true })
-    await push('Fallback sentence')
+    const { push, state } = setup({ provider: 'openai', key: 'fixture-key', [failure]: true })
+    await push('Fallback sentence', 'fixture-model', true, 'openai')
     await pause()
     assert.deepEqual(state.cloud, [{ url: 'https://api.openai.com/v1/audio/speech', input: 'Fallback sentence' }])
     assert.equal(state.spoken.length, 1)
@@ -165,8 +168,8 @@ test('billed voice fallback works on HTTP or playback errors without duplicate s
 })
 
 test('closing, muting, switching privacy, and failed gateway replies don’t start playback', async () => {
-  const closed = setup({ getKey: async () => { closed.session.current = false; return 'fixture-unused' } })
-  await closed.push('Don’t read after closing')
+  const closed = setup({ provider: 'openai', getKey: async () => { closed.session.current = false; return 'fixture-unused' } })
+  await closed.push('Don’t read after closing', 'fixture-model', true, 'openai')
   const muted = setup({ muted: true })
   await muted.push('Don’t read muted replies')
   const switching = setup({ changing: true, key: 'fixture-unused' })
@@ -214,4 +217,41 @@ test('voice credentials retry startup, preserve cached providers and distinguish
 
   const entry = extract(chat, '  const transcribeAudio = useCallback', '  // Check whether the currently selected model supports vision')
   assert.match(entry, /e instanceof SpeechCredentialServiceStartingError[\s\S]*?Try again in a moment, or type instead/)
+})
+
+test('Knapsack speech stays with an installed voice even if an unrelated OpenAI key exists', async () => {
+  const fixture = setup({ provider: 'knapsack', getKey: async () => { throw Error('unrelated credential must not be requested') } })
+  await fixture.push('Knapsack speaks locally', 'openclaw', true, 'knapsack')
+  assert.deepEqual(fixture.state.cloud, [])
+  assert.equal(fixture.state.spoken[0].voice, fixture.localVoice)
+  const switched = setup({ provider: 'knapsack', key: 'fixture-unused' })
+  await switched.push('Provider changed', 'openclaw', true, 'openai')
+  assert.deepEqual(switched.state.cloud, [])
+  const missing = setup({ provider: 'knapsack', noLocalVoice: true })
+  await missing.push('Full reply remains available', 'openclaw', true, 'knapsack')
+  assert.match(missing.state.errors.at(-1), /Install a system voice/)
+  assert.deepEqual(missing.state.spoken, [])
+})
+
+test('silent system voice startup reports a bounded diagnostic, not false speaking', async () => {
+  const fixture = setup({ noStart: true })
+  await fixture.push('The full reply is still visible', 'openclaw', true, 'knapsack')
+  assert.equal(fixture.state.speaking, false)
+  assert.equal(typeof fixture.state.watchdog, 'function')
+  fixture.state.watchdog()
+  assert.match(fixture.state.errors.at(-1), /System speech did not start/)
+  assert.equal(fixture.state.speaking, false)
+  assert.equal(fixture.state.stored.length, 1)
+  assert.equal(fixture.state.watchdog, null)
+})
+
+test('actual voice session state reaches both model routes without claiming playback success', () => {
+  assert.match(chat, /const voiceSessionAtSend = activeRef\.current && voiceSessionOpenRef\.current && !meetingQuietModeRef\.current/)
+  assert.match(chat, /voiceEnabledAtSend = voiceSessionAtSend && localStorage\.getItem\(VOICE_MODE_STORAGE\) === 'true'/)
+  assert.match(chat, /if \(voiceSessionAtSend\) \{[\s\S]*?Knapsack Desktop will attempt to speak your reply[\s\S]*?Sound is muted[\s\S]*?You cannot verify whether the user actually heard audio/)
+  const gateway = extract(chat, "const agentRes = await fetch(apiUrl('/api/clawd/agent-chat')", 'const agentOut =')
+  assert.match(gateway, /text: requestBody\.text/)
+  assert.match(gateway, /voiceMode: voiceEnabledAtSend/)
+  assert.match(gateway, /userText: visibleText/)
+  assert.match(chat, /voiceMode: voiceEnabledAtSend/)
 })
