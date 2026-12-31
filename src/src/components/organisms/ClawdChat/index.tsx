@@ -4689,7 +4689,7 @@ export default function ClawdChat({ belowHeader, onNotesEditRequest, active = tr
     }
   }, [])
 
-  const pushAssistant = useCallback(async (text: string, model?: string, shouldSpeak = true) => {
+  const pushAssistant = useCallback(async (text: string, model?: string, shouldSpeak = true, speechProvider?: Provider) => {
     if (!chatMountedRef.current) return
     surfaceMissingStudioConnector(text)
     setMsgs(prev => [
@@ -4736,22 +4736,29 @@ export default function ClawdChat({ belowHeader, onNotesEditRequest, active = tr
           playbackUnavailable('Spoken replies are unavailable on this device. The full reply is above.')
           return
         }
-        const utterance = new SpeechSynthesisUtterance(cleanText)
-        if (privacyModeStatus().enabled) {
-          const voice = await localSystemVoice()
-          if (!playbackIsCurrent()) return
-          if (!voice) {
-            playbackUnavailable('Install a system voice to hear private replies. The full reply is above.')
-            return // Never let the browser choose a remote voice in private mode.
-          }
-          utterance.voice = voice
+        const voice = await localSystemVoice()
+        if (!playbackIsCurrent()) return
+        if (!voice) {
+          playbackUnavailable('Install a system voice to hear spoken replies. The full reply is above.')
+          return // Never let a browser-selected network voice replace local playback.
         }
+        const utterance = new SpeechSynthesisUtterance(cleanText)
+        utterance.voice = voice
         synth.cancel()
         currentSpeechRef.current = utterance
+        // Some WebViews accept speechSynthesis.speak but never start or report
+        // an error. A bounded start watchdog surfaces the failure instead.
+        let startTimer: ReturnType<typeof setTimeout> | undefined
+        const clearStartTimer = () => {
+          if (startTimer !== undefined) clearTimeout(startTimer)
+          startTimer = undefined
+        }
         utterance.onstart = () => {
+          clearStartTimer()
           if (currentSpeechRef.current === utterance && playbackIsCurrent()) setIsSpeaking(true)
         }
         const finishSpeech = () => {
+          clearStartTimer()
           if (currentSpeechRef.current !== utterance) return false
           currentSpeechRef.current = null
           setIsSpeaking(false)
@@ -4762,6 +4769,13 @@ export default function ClawdChat({ belowHeader, onNotesEditRequest, active = tr
           if (finishSpeech()) playbackUnavailable('Couldn’t play this reply. The full reply is above.')
         }
         utterance.onerror = failSpeech
+        startTimer = setTimeout(() => {
+          if (currentSpeechRef.current !== utterance || !playbackIsCurrent()) return
+          if (finishSpeech()) {
+            synth.cancel()
+            playbackUnavailable('System speech did not start. Check the installed system voice and sound output. The full reply is above.')
+          }
+        }, 4000)
         try {
           synth.speak(utterance)
         } catch {
@@ -4769,12 +4783,16 @@ export default function ClawdChat({ belowHeader, onNotesEditRequest, active = tr
         }
       }
 
-      // Use OpenAI TTS API for better quality
+      // Use configured OpenAI speech only for an explicitly OpenAI model turn.
+      // Knapsack and other providers must not send the spoken reply to an
+      // unrelated provider merely because its key also happens to be saved.
       if (!cleanText.trim()) return
-      const mayUseCloud = !privacyModeStatus().enabled
-      const storedKey = mayUseCloud ? await getOpenAIKey(() => playbackIsCurrent() && !privacyModeStatus().enabled) : null
+      const mayUseCloudSpeech = () => speechProvider === 'openai' &&
+        localStorage.getItem(ACTIVE_PROVIDER_STORAGE) === 'openai' &&
+        !privacyModeStatus().enabled
+      const storedKey = mayUseCloudSpeech() ? await getOpenAIKey(() => playbackIsCurrent() && mayUseCloudSpeech()) : null
       if (!playbackIsCurrent()) return
-      if (storedKey && !privacyModeStatus().enabled) {
+      if (storedKey && mayUseCloudSpeech()) {
         fetch('https://api.openai.com/v1/audio/speech', {
           method: 'POST',
           headers: {
@@ -4793,7 +4811,7 @@ export default function ClawdChat({ belowHeader, onNotesEditRequest, active = tr
             return res.blob()
           })
           .then(blob => {
-            if (!playbackIsCurrent() || privacyModeStatus().enabled) return
+            if (!playbackIsCurrent() || !mayUseCloudSpeech()) return
             const audioUrl = URL.createObjectURL(blob)
             const audio = new Audio(audioUrl)
             if (selectedOutputDevice && 'setSinkId' in audio) {
@@ -4821,7 +4839,7 @@ export default function ClawdChat({ belowHeader, onNotesEditRequest, active = tr
             speakWithSystemVoice()
           })
       } else {
-        speakWithSystemVoice()
+        await speakWithSystemVoice()
       }
     }
   }, [stopCurrentAudio, selectedOutputDevice, onAssistantMessage, chatId, surfaceMissingStudioConnector])
@@ -5365,7 +5383,8 @@ export default function ClawdChat({ belowHeader, onNotesEditRequest, active = tr
         ? storedAutonomyMode
         : 'autonomous'
     const selectedToneAtSend = localStorage.getItem(TONE_STORAGE) || 'snarky'
-    const voiceEnabledAtSend = localStorage.getItem(VOICE_MODE_STORAGE) === 'true'
+    const voiceSessionAtSend = activeRef.current && voiceSessionOpenRef.current && !meetingQuietModeRef.current
+    const voiceEnabledAtSend = voiceSessionAtSend && localStorage.getItem(VOICE_MODE_STORAGE) === 'true'
     const privacyAtSend = privacyModeStatus()
     const privacyModeEnabledAtSend = privacyAtSend.enabled
     const privacyBoundaryAtSend = privacyInferenceBoundary()?.id
@@ -5998,6 +6017,14 @@ ${actualText}`
           sharedSessionRef.current || sessionId, msgs, inferenceSession,
         )
 
+        // The model produces text; the Desktop voice UI owns speech output.
+        // Pass actual app state in both harness and direct requests without
+        // supplying device identifiers, credentials, or claiming audio was heard.
+        if (voiceSessionAtSend) {
+          const voiceState = voiceEnabledAtSend ? 'Sound is on; Knapsack Desktop will attempt to speak your reply.' : 'Sound is muted; the reply will remain visible as text.'
+          actualText += `\n\n[Knapsack Desktop voice session: active at send time. ${voiceState} Reply conversationally and concisely. Do not claim you are a text-only app or cannot speak: Desktop handles audio playback. You cannot verify whether the user actually heard audio or inspect hardware settings. If asked about playback, explain that distinction and suggest checking the Voice panel for playback errors.]`
+        }
+
         // Build request with optional attachments
         const requestBody: Record<string, any> = {
           provider: providerAtSend,
@@ -6080,6 +6107,7 @@ ${actualText}`
                 teamMembers: agentTeamMembers,
               }),
               advancedMode: advancedModeAtSend,
+              voiceMode: voiceEnabledAtSend,
               userEmail: userEmail || '',
               userName: userName || '',
               ...(currentAttachments.length > 0 && {
@@ -6179,6 +6207,7 @@ ${actualText}`
                   displayText,
                   agentOut.harness ?? (agentOut.gateway ? 'gateway' : agentOut.model ?? 'direct'),
                   !gatewayErrorReply,
+                  providerAtSend,
                 )
                 if (!gatewayErrorReply) {
                   void trackPaidActivation('agent_chat')
@@ -6269,7 +6298,7 @@ ${actualText}`
             const out = await res.json() as { ok?: boolean; reply?: string; error?: string; message?: string; model?: string; usage?: { inputTokens?: number; outputTokens?: number; costUsd?: number } }
             if (executionEpoch !== sharedChatEpoch.current || controller.signal.aborted) throw new DOMException('Conversation changed', 'AbortError')
             if (out.reply) {
-              void pushAssistant(out.reply, out.model, out.ok !== false)
+              void pushAssistant(out.reply, out.model, out.ok !== false, providerAtSend)
               if (out.ok === true) {
                 void trackPaidActivation('direct_chat')
                 void trackPrivacyUsageMilestones(
