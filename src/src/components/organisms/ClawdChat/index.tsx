@@ -1,5 +1,5 @@
 import { selectedDeveloperChatRepo } from 'src/utils/developerChatRepo'
-import { useAssistantControls } from './useAssistantControls'
+import { scheduleForegroundComposerFocus, useAssistantControls } from './useAssistantControls'
 import ChatSelectionActions from './ChatSelectionActions'
 import { useAutoGrowingComposer } from './useAutoGrowingComposer'
 import { scheduleChatFollow, visibleScopedMessages } from './chatPresentation'
@@ -6462,8 +6462,7 @@ ${actualText}`
   const closeChatFindRef = useRef<() => void>(() => {})
   useEffect(() => {
     if (!ownsForeground) return
-    const frame = requestAnimationFrame(() => chatInputElementRef.current?.focus())
-    return () => cancelAnimationFrame(frame)
+    return scheduleForegroundComposerFocus(chatInputElementRef)
   }, [ownsForeground])
 
   useClawdChatKeyboardShortcuts({
