@@ -984,17 +984,18 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
     )
       const unlistenAutoStartRecordingPromise = listen(
         'stop_recording',
-        async (event: TauriEvent<{ threadId?: number | null }>) => {
-        if (event.payload?.threadId && event.payload.threadId !== thread.id) return
+        async (event: TauriEvent<{ threadId?: number | null; captureId?: string }>) => {
+        const captureId = event.payload?.captureId
+        if (!captureId || event.payload.threadId !== thread.id) return
 
         const statusDisable = await isRecordingStatus()
-        if (statusDisable && statusDisable.isRecording) {
-          setDisableIsRecording(statusDisable.threadId !== thread.id)
-        }
+        if (!statusDisable || !statusDisable.isRecording || statusDisable.threadId !== thread.id ||
+          statusDisable.captureId !== captureId || activeNotesThreadIdRef.current !== thread.id) return
+        setDisableIsRecording(false)
         // Do NOT update isRecording state here — stopRecording() manages it.
         // Setting it to false before calling handleStopRecording would cause
         // wasRecording to be false inside stopRecording, preventing note generation.
-        requestStopRecording('Automatic')
+        requestStopRecording('Automatic', captureId)
       },
     )
     // Listen for heartbeat insights during recording — always show inline, notify if proactive mode on
@@ -1318,7 +1319,7 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
     return Number.isSafeInteger(paramId) && paramId > 0 ? paramId : 0
   }
 
-  const handleStopRecording = async (type: string) => {
+  const handleStopRecording = async (type: string, captureId: string) => {
     const stopThreadId = thread.id
     const stopViewEpoch = notesViewEpoch.current
     const stopProfileRevision = getProfileRevision()
@@ -1332,6 +1333,7 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
     const saveTranscript = await shouldSaveTranscript()
 
     try {
+      assertStopViewCurrent()
       await recordingHandlers.stopRecording(
         () => {
           assertStopViewCurrent()
@@ -1358,6 +1360,7 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
               }
             }
           : undefined,
+        captureId,
       )
     } catch (err: any) {
       const msg: string = err?.message || ''
@@ -1382,12 +1385,24 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
   }
 
   const stopInFlightRef = useRef(false)
-  const requestStopRecording = async (type: string) => {
+  const requestStopRecording = async (type: string, expectedCaptureId?: string) => {
     if (stopInFlightRef.current) return
     stopInFlightRef.current = true
     setIsEndingMeeting(true)
     try {
-      await handleStopRecording(type)
+      // An automatic event is already bound to the native generation. Manual
+      // controls bind to the confirmed capture before awaiting save settings.
+      let captureId = expectedCaptureId
+      if (!captureId) {
+        const status = await isRecordingStatus()
+        if (!status || !status.isRecording || status.threadId !== thread.id || !status.captureId ||
+          activeNotesThreadIdRef.current !== thread.id) {
+          handleErrorContact('The active recording changed. Open it again before stopping.')
+          return
+        }
+        captureId = status.captureId
+      }
+      await handleStopRecording(type, captureId)
     } finally {
       stopInFlightRef.current = false
       setIsEndingMeeting(false)

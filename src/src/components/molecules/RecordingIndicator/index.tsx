@@ -10,6 +10,8 @@ function RecordingIndicator() {
   const [isDragging, setIsDragging] = useState(false)
   const [isActive, setIsActive] = useState(false)
   const [stopPending, setStopPending] = useState(false)
+  const [warning, setWarning] = useState<{ captureId: string; seconds: number } | null>(null)
+  const [continuePending, setContinuePending] = useState(false)
   const [stopError, setStopError] = useState<string | null>(null)
 
   const [snapshotThread, setSnapshotThread] = useState<number | null>(null)
@@ -30,6 +32,8 @@ function RecordingIndicator() {
         if (disposed || epoch !== captureEpoch || !status) return
         const active = status.isRecording && !status.isStarting && !status.isStopping
         setIsActive(active)
+        setWarning(active && status.captureId && status.safetyWarningSeconds
+          ? { captureId: status.captureId, seconds: status.safetyWarningSeconds } : null)
         setSnapshotThread(active && typeof status.threadId === 'number' ? status.threadId : null)
         if (!active) await invoke('hide_recording_indicator')
       } catch {
@@ -41,12 +45,14 @@ function RecordingIndicator() {
     const unlistenStart = listen('recording-indicator-show', () => {
       captureEpoch += 1
       setElapsed(0)
+      setWarning(null)
       setStopError(null)
       setSnapshotStatus('')
       void refresh()
     })
     const unlistenStop = listen('recording-indicator-hide', () => {
       setIsActive(false)
+      setWarning(null)
       void invoke('hide_recording_indicator')
     })
     void refresh()
@@ -103,6 +109,19 @@ function RecordingIndicator() {
     }
   }
 
+  const handleContinue = async (e: React.MouseEvent) => {
+    e.stopPropagation()
+    if (!warning || continuePending) return
+    setContinuePending(true)
+    try {
+      await invoke('continue_recording', { captureId: warning.captureId })
+    } catch (error) {
+      setStopError(String(error))
+    } finally {
+      setContinuePending(false)
+    }
+  }
+
   const handleStop = useCallback(async (e: React.MouseEvent) => {
     e.stopPropagation()
     if (stopPending) return
@@ -154,8 +173,16 @@ function RecordingIndicator() {
           style={{ width: 25, height: 25, flexShrink: 0, objectFit: 'contain' }}
         />
 
-        {/* Animated waveform bars */}
-        <div
+        {/* Replace only the waveform with the safety action; preserve pill size. */}
+        {warning ? (
+          <button type="button" aria-label="Continue recording for another 12 hours"
+            title={`Stops in ${Math.ceil(warning.seconds / 60)} min unless continued`}
+            disabled={continuePending || stopPending}
+            onClick={handleContinue}
+            style={{ height: 14, padding: 0, border: 0, fontSize: 10, color: '#456421', background: 'transparent', cursor: 'pointer' }}>
+            Keep
+          </button>
+        ) : <div
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -174,7 +201,7 @@ function RecordingIndicator() {
               }}
             />
           ))}
-        </div>
+        </div>}
 
         {/* Timer */}
         <span
@@ -187,7 +214,7 @@ function RecordingIndicator() {
             textAlign: 'center',
           }}
         >
-          {formatElapsed(elapsed)}
+          {warning ? `${Math.ceil(warning.seconds / 60)}m left` : formatElapsed(elapsed)}
         </span>
 
         {supportsMeetingSnapshots() && isActive && snapshotThread !== null && (

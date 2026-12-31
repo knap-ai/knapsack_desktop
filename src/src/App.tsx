@@ -390,6 +390,7 @@ function App() {
     startRecording,
     stopRecording,
     isAnyRecording,
+    captureSafetyWarning,
     pauseRecording,
     isPaused,
     generateNotes,
@@ -1395,6 +1396,7 @@ function App() {
     startRecording,
     stopRecording,
     isAnyRecording,
+    captureSafetyWarning,
     pauseRecording,
     isPaused,
     generateNotes,
@@ -1516,7 +1518,10 @@ function App() {
   }, [calendarCaptureItems])
 
   useEffect(() => {
-    const unlistenStop = listen('stop_recording', () => {
+    const unlistenStop = listen('stop_recording', async () => {
+      const status = await isRecordingStatus().catch(() => false as const)
+      // A queued Stop from an earlier generation cannot unsilence a newer call.
+      if (!status || status.isRecording || status.isStarting || status.isStopping) return
       if (activeQuietCaptureRef.current) ignoredMeetingCapturesRef.current.add(activeQuietCaptureRef.current)
       setMeetingQuietMode(false)
     })
@@ -1736,6 +1741,18 @@ function App() {
     }
   }
 
+  const [continueRecordingPending, setContinueRecordingPending] = useState(false)
+  const keepRecording = async () => {
+    if (!captureSafetyWarning || continueRecordingPending) return
+    setContinueRecordingPending(true)
+    try {
+      await invoke('continue_recording', { captureId: captureSafetyWarning.captureId })
+    } catch {
+      handleErrorContact('The recording changed or the safety warning expired.')
+    } finally {
+      setContinueRecordingPending(false)
+    }
+  }
   const finishRecordingFlight = useRef(false)
   const [finishRecordingPending, setFinishRecordingPending] = useState(false)
   const finishActiveRecording = async () => {
@@ -1936,7 +1953,13 @@ function App() {
       {isAnyRecording ? (
         <div className="meeting-capture-notice meeting-capture-notice--recording">
           <span className="meeting-capture-notice__dot" aria-hidden="true" />
-          <span role="status">{isPaused ? 'Recording paused' : 'Recording'}</span>
+          <span role="status">{captureSafetyWarning
+            ? `Recording safety limit: stops in ${Math.ceil(captureSafetyWarning.seconds / 60)} min`
+            : isPaused ? 'Recording paused' : 'Recording'}</span>
+          {captureSafetyWarning && (
+            <button type="button" disabled={continueRecordingPending || finishRecordingPending}
+              onClick={() => void keepRecording()}>Keep recording</button>
+          )}
           <button type="button" disabled={finishRecordingPending} aria-busy={finishRecordingPending}
             onClick={() => void finishActiveRecording()}>
             <strong>{finishRecordingPending ? 'Stopping…' : 'Stop & generate notes'}</strong>

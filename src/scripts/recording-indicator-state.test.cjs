@@ -34,7 +34,7 @@ function mountIndicator(initialStatus, { mac = false } = {}) {
       if (name === 'react') return react
       if (name === 'react/jsx-runtime') return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) }
       if (name === '@tauri-apps/api/tauri') return { invoke: async (command, params) => {
-        calls.push(params ? [command, params.threadId] : command)
+        calls.push(params ? [command, params.threadId ?? params.captureId] : command)
         return command === 'take_meeting_snapshot' ? { id: 'synthetic' } : undefined
       } }
       if (name === 'src/components/molecules/MeetingSnapshots') return { SnapshotIcon: () => null, supportsMeetingSnapshots: () => mac }
@@ -157,4 +157,16 @@ test('snapshot requires an active Mac meeting and forwards its exact thread', as
   app.setStatus({ success: true, isRecording: false, threadId: 42 })
   await [...app.intervals.values()][0]()
   assert.equal(snapshotButton(app.render()), undefined)
+})
+
+test('safety continuation is shown only for the current warned capture and carries its generation', async () => {
+  const app = mountIndicator({ success: true, isRecording: true, threadId: 42, captureId: 'old', safetyWarningSeconds: 600 })
+  app.render(); await flush()
+  const keep = node => findButton(node, button => button.props['aria-label'] === 'Continue recording for another 12 hours')
+  assert.ok(keep(app.render()))
+  await keep(app.render()).props.onClick({ stopPropagation() {} })
+  assert.deepEqual(app.calls, [['continue_recording', 'old']])
+  app.setStatus({ success: true, isRecording: true, threadId: 42, captureId: 'replacement', safetyWarningSeconds: null })
+  await [...app.intervals.values()][0]()
+  assert.equal(keep(app.render()), undefined)
 })

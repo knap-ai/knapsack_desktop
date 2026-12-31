@@ -2239,6 +2239,7 @@ async fn run_app() {
       reset_audio_permissions,
       diagnose_audio_permissions,
       audio::audio::emit_stop_events,
+      audio::audio::continue_recording,
       spotlight::kn_init_app,
       spotlight::show_overlay_window,
       spotlight::hide_overlay_window,

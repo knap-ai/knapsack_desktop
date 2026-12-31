@@ -51,6 +51,9 @@ use crate::utils::log::knap_log_error;
 use crate::RecordingState;
 
 use super::encode::save_chunk;
+use super::capture_lifecycle::CaptureSafetyAction;
+#[cfg(test)]
+use super::capture_lifecycle::{CaptureSafetyLease, CAPTURE_SAFETY_LIMIT, CAPTURE_SAFETY_GRACE};
 use super::transcribe::{
   begin_transcription_job, finalize_chunk, generate_meeting_insight, read_live_transcript,
   unify_transcript, wait_for_transcription_jobs,
@@ -98,6 +101,8 @@ pub struct RecordStatusResponse {
   pub success: bool,
   pub transcription_error: Option<String>,
   pub microphone_level: f32,
+  pub capture_id: Option<String>,
+  pub safety_warning_seconds: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -603,7 +608,7 @@ pub async fn start_recording(
 
   // A native watchdog belongs to this capture generation, not to the webview
   // or scheduled calendar event. Start it only after both audio workers and
-  // the capture receipt are ready. Synthetic QA must never show a dialog.
+  // the capture receipt are ready. Synthetic QA must never post a real notification.
   if !crate::qa_launch::is_synthetic_build() {
     let watchdog_state = recording_state.get_ref().clone();
     let watchdog_app = app_handle.get_ref().clone();
@@ -621,6 +626,8 @@ struct StopRecordingRequest {
   #[serde(default)]
   event_id: u64,
   save_transcript: bool,
+  #[serde(default)]
+  capture_id: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -647,109 +654,28 @@ enum StopAdmissionError { Starting, Inactive, DifferentMeeting, DifferentCapture
 
 type CaptureGeneration = Arc<super::capture_lifecycle::CaptureGate>;
 
-// Emergency capture bound, NOT a meeting-end detector. Normal scheduled
-// overruns, silence and device switching must not end an ordinary meeting.
-const CAPTURE_SAFETY_LIMIT: Duration = Duration::from_secs(12 * 60 * 60);
-const CAPTURE_SAFETY_GRACE: Duration = Duration::from_secs(10 * 60);
-
-#[derive(Debug, PartialEq, Eq)]
-enum CaptureSafetyAction {
-  Wait,
-  Warn,
-  Stop,
-  Finished,
-}
-
-struct CaptureSafetyLease {
-  deadline: Instant,
-  warned: bool,
-  stopped: bool,
-}
-
-impl CaptureSafetyLease {
-  fn new(now: Instant) -> Self {
-    Self { deadline: now + CAPTURE_SAFETY_LIMIT, warned: false, stopped: false }
-  }
-
-  fn tick(&mut self, now: Instant) -> CaptureSafetyAction {
-    if self.stopped { return CaptureSafetyAction::Finished; }
-    if !self.warned && now >= self.deadline - CAPTURE_SAFETY_GRACE {
-      self.warned = true;
-      // If the process slept or the scheduler was suspended, allow the full
-      // grace period on resumption rather than silently cutting off the call.
-      self.deadline = self.deadline.max(now + CAPTURE_SAFETY_GRACE);
-      return CaptureSafetyAction::Warn;
-    }
-    if self.warned && now >= self.deadline {
-      self.stopped = true;
-      return CaptureSafetyAction::Stop;
-    }
-    CaptureSafetyAction::Wait
-  }
-
-  fn next_check(&self) -> Instant {
-    if self.warned { self.deadline } else { self.deadline - CAPTURE_SAFETY_GRACE }
-  }
-
-  fn warning_remaining(&self, now: Instant) -> Option<Duration> {
-    if self.warned && !self.stopped && now < self.deadline {
-      Some(self.deadline - now)
-    } else {
-      None
-    }
-  }
-
-  fn continue_recording(&mut self, now: Instant) -> bool {
-    if self.warning_remaining(now).is_none() { return false; }
-    self.deadline = now + CAPTURE_SAFETY_LIMIT;
-    self.warned = false;
-    true
-  }
-}
-
 async fn run_capture_safety_watchdog(
   app: tauri::AppHandle,
   recording: RecordingState,
   thread_id: u64,
   gate: CaptureGeneration,
 ) {
-  let lease = Arc::new(Mutex::new(CaptureSafetyLease::new(Instant::now())));
+  gate.arm_safety(Instant::now());
   loop {
     if !gate.running().load(Ordering::Acquire) { return; }
-    let (action, wake_at) = {
-      let mut lease = lease.lock().unwrap();
-      let action = lease.tick(Instant::now());
-      (action, lease.next_check())
-    };
+    let Some((action, wake_at)) = gate.safety_tick(Instant::now()) else { return; };
     match action {
       CaptureSafetyAction::Wait => {}
       CaptureSafetyAction::Warn => {
-        let warning_lease = lease.clone();
-        let warning_gate = gate.clone();
-        // Native dialogs do not depend on a mounted meeting Notes listener.
-        // Check again on the UI thread: a delayed prompt for a stopped capture
-        // must not appear over a replacement recording.
-        if let Err(error) = app.run_on_main_thread(move || {
-          if !warning_gate.running().load(Ordering::Acquire) { return; }
-          let remaining = warning_lease.lock().unwrap().warning_remaining(Instant::now());
-          let Some(remaining) = remaining else { return; };
-          let minutes = (remaining.as_secs().saturating_add(59) / 60).max(1);
-          let message = format!(
-            "This recording has been running for nearly 12 hours. To prevent unattended recording, Knapsack will stop and preserve the capture in about {minutes} min. Choose Yes to continue for another 12 hours, or No to let it stop. You can also stop it manually.",
-          );
-          tauri::api::dialog::ask(
-            None::<&Window>, "Recording safety check", message,
-            move |keep_recording| {
-              // A late answer can neither reopen a closed capture nor extend
-              // an expired lease. The callback owns only this generation.
-              if keep_recording && warning_gate.running().load(Ordering::Acquire) {
-                warning_lease.lock().unwrap().continue_recording(Instant::now());
-              }
-            },
-          );
-        }) {
-          log::warn!("[recording] could not schedule unattended-capture warning: {error}");
-        }
+        // Native toast is independent of the renderer and never blocks the UI
+        // or presents a stale modal over a replacement recording. The current
+        // recording status exposes the warning and a generation-bound Keep
+        // recording control in the app and floating pill.
+        if !gate.running().load(Ordering::Acquire) { return; }
+        let _ = tauri::api::notification::Notification::new(&app.config().tauri.bundle.identifier)
+          .title("Knapsack recording safety check")
+          .body("This recording is nearing 12 hours. Open Knapsack and choose Keep recording within 10 minutes to continue. Otherwise it safely stops.")
+          .show();
       }
       CaptureSafetyAction::Stop => {
         if !gate.running().load(Ordering::Acquire) { return; }
@@ -759,7 +685,7 @@ async fn run_capture_safety_watchdog(
         // request automatic notes, or clear already captured material.
         log::info!("[recording] unattended-capture safety limit reached");
         let response = finalize_recording(
-          StopRecordingRequest { thread_id, event_id: 0, save_transcript: false },
+          StopRecordingRequest { thread_id, event_id: 0, save_transcript: false, capture_id: Some(gate.capture_id()) },
           &recording, &app, Some(&gate),
         ).await;
         let status = response.status();
@@ -879,6 +805,33 @@ pub async fn get_metadata(thread_id: u64) -> Result<Metadata, Error> {
   })
 }
 
+// Resolve a renderer Stop to the opaque native capture identity before
+// yielding. The finalizer checks the same immutable gate again under admission.
+fn resolve_bound_stop_gate(
+  recording: &RecordingState, thread_id: u64, capture_id: Option<&str>,
+) -> Result<CaptureGeneration, StopAdmissionError> {
+  let _lifecycle = RECORDING_LIFECYCLE_LOCK.lock().unwrap();
+  if recording.is_starting.load(Ordering::Relaxed) { return Err(StopAdmissionError::Starting); }
+  if !recording.is_recording.load(Ordering::Relaxed) { return Err(StopAdmissionError::Inactive); }
+  if *recording.thread_id.lock().unwrap() != Some(thread_id) { return Err(StopAdmissionError::DifferentMeeting); }
+  let gate = recording.capture_gate.lock().unwrap();
+  gate.as_ref().filter(|gate| capture_id.is_some_and(|id| id == gate.capture_id().as_str())).cloned()
+    .ok_or(StopAdmissionError::DifferentCapture)
+}
+
+#[tauri::command]
+pub fn continue_recording(
+  recording_state: tauri::State<'_, RecordingState>, capture_id: String,
+) -> Result<(), String> {
+  let _lifecycle = RECORDING_LIFECYCLE_LOCK.lock().unwrap();
+  if !recording_state.capture_is_active() { return Err("Recording is no longer active.".into()); }
+  let gate = recording_state.capture_gate.lock().unwrap();
+  let gate = gate.as_ref().filter(|gate| gate.capture_id() == capture_id)
+    .ok_or_else(|| "The active recording changed.".to_string())?;
+  if gate.continue_safety(Instant::now()) { Ok(()) }
+  else { Err("The recording safety warning is no longer active.".into()) }
+}
+
 #[post("/api/knapsack/stop_recording")]
 pub async fn stop_recording(
   data: Json<StopRecordingRequest>,
@@ -886,7 +839,16 @@ pub async fn stop_recording(
   _handle: Data<Arc<Handle>>,
   app_handle: Data<tauri::AppHandle>,
 ) -> HttpResponse {
-  finalize_recording(data.into_inner(), &recording_state, &app_handle, None).await
+  let data = data.into_inner();
+  let gate = match resolve_bound_stop_gate(&recording_state, data.thread_id, data.capture_id.as_deref()) {
+    Ok(gate) => gate,
+    Err(StopAdmissionError::Inactive) => return HttpResponse::BadRequest().body("No recording in progress"),
+    Err(StopAdmissionError::Starting) => return HttpResponse::Conflict().body("Recording is still starting. Try Stop again when startup finishes."),
+    Err(StopAdmissionError::DifferentMeeting | StopAdmissionError::DifferentCapture) => {
+      return HttpResponse::Conflict().body("The active recording changed. Open the active meeting to stop it.");
+    }
+  };
+  finalize_recording(data, &recording_state, &app_handle, Some(&gate)).await
 }
 
 async fn finalize_recording(
@@ -2202,7 +2164,7 @@ async fn handle_stop_events(
       if !same_capture {
         return Err(Error::KSError("The active recording changed before Stop.".into()));
       }
-      let _ = window.emit("stop_recording", json!({ "threadId": thread_id }));
+      let _ = window.emit("stop_recording", json!({ "threadId": thread_id, "captureId": expected_gate.capture_id() }));
       sleep(Duration::from_millis(500)).await;
     }
   }
@@ -2213,7 +2175,7 @@ async fn handle_stop_events(
   // fallback without the view's save preference or start background inference.
   log::warn!("[recording] Notes did not acknowledge Stop; finalizing the same capture locally");
   let response = finalize_recording(
-    StopRecordingRequest { thread_id, event_id: 0, save_transcript: false },
+    StopRecordingRequest { thread_id, event_id: 0, save_transcript: false, capture_id: Some(expected_gate.capture_id()) },
     recording_state,
     app_handle,
     Some(&expected_gate),
@@ -2248,8 +2210,17 @@ pub async fn emit_stop_events(
 
 #[get("/api/knapsack/recording_status")]
 async fn get_recording_status(recording_state: web::Data<RecordingState>) -> impl Responder {
+  let _lifecycle = RECORDING_LIFECYCLE_LOCK.lock().unwrap();
   let is_starting = recording_state.is_starting.load(Ordering::Relaxed);
   let is_recording = recording_state.is_recording.load(Ordering::Relaxed) && !is_starting;
+  let (capture_id, safety_warning_seconds) = if is_recording {
+    let gate = recording_state.capture_gate.lock().unwrap();
+    (
+      gate.as_ref().map(|gate| gate.capture_id()),
+      gate.as_ref().and_then(|gate| gate.safety_warning_remaining(Instant::now()))
+        .map(|remaining| remaining.as_secs().saturating_add(u64::from(remaining.subsec_nanos() > 0)).max(1)),
+    )
+  } else { (None, None) };
   let thread_id = recording_state.thread_id.lock().unwrap().clone();
   let feed_item_id = recording_state.feed_item_id.lock().unwrap().clone();
   let response = RecordStatusResponse {
@@ -2259,6 +2230,8 @@ async fn get_recording_status(recording_state: web::Data<RecordingState>) -> imp
     thread_id,
     feed_item_id,
     microphone_level: if is_recording { super::devices::microphone_level() } else { 0.0 },
+    capture_id,
+    safety_warning_seconds,
     transcription_error: recording_state.input_filename.lock().unwrap().as_ref()
       .and_then(|name| super::transcribe::transcription_error(&format!("{}.txt", name)))
       .or_else(|| recording_state.output_filename.lock().unwrap().as_ref()
@@ -2552,6 +2525,10 @@ mod tests {
     );
     assert!(replacement.enter().is_some());
     assert!(state.capture_is_active());
+    assert_eq!(resolve_bound_stop_gate(&state, 42, Some(&old.capture_id())).err(), Some(StopAdmissionError::DifferentCapture));
+    assert_eq!(resolve_bound_stop_gate(&state, 42, None).err(), Some(StopAdmissionError::DifferentCapture));
+    let bound_gate = resolve_bound_stop_gate(&state, 42, Some(&replacement.capture_id())).unwrap();
+    assert!(Arc::ptr_eq(&bound_gate, &replacement));
   }
 
   #[cfg(knapsack_synthetic_qa)]

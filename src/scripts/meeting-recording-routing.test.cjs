@@ -324,3 +324,17 @@ test('active capture keeps a visible finish-and-generate action and uses the nor
   assert.match(app, /const finishActiveRecording = async \(\) => \{[\s\S]*?if \(!isAnyRecording \|\| finishRecordingFlight\.current\) return[\s\S]*?await invoke\('emit_stop_events'\)/)
   assert.doesNotMatch(app, /setTimeout\(\(\) => setMeetingCaptureNotice\(null\), 6500\)/)
 })
+
+test('native Stop events and renderer POST remain bound to the same capture generation', () => {
+  const native = source('../src-tauri/src/audio/audio.rs')
+  const notes = source('components/organisms/MeetingNotesMode/index.tsx')
+  const context = source('components/organisms/MeetingNotesMode/RecordingContext.tsx')
+  const api = source('api/recording.tsx')
+  assert.match(native, /"stop_recording", json!\(\{ "threadId": thread_id, "captureId": expected_gate.capture_id\(\) \}\)/)
+  assert.match(native, /resolve_bound_stop_gate\(&recording_state, data.thread_id, data.capture_id.as_deref\(\)\)/)
+  assert.match(native, /finalize_recording\(data, &recording_state, &app_handle, Some\(&gate\)\)/)
+  assert.match(notes, /statusDisable.captureId !== captureId/)
+  assert.match(notes, /requestStopRecording\('Automatic', captureId\)/)
+  assert.match(context, /stopRecord\(threadId, saveTranscript, eventId, captureId\)/)
+  assert.match(api, /capture_id: captureId/)
+})
