@@ -127,15 +127,17 @@ See `.env.example` for details and links to where you create each credential. Th
 
 ## Authentication Modes
 
+See [Desktop privacy and data retention](PRIVACY.md) for mode-specific data flows, retention limits and self-hosting caveats.
+
 Knapsack supports two authentication modes:
 
 ### Default Mode (knap.ai)
 
 By default, Knapsack uses the Knapsack API to handle OAuth token exchange. This is the simplest setup and is used by the official DMG releases. No additional configuration is required beyond setting `VITE_KN_API_SERVER=https://api.knapsack.ai`.
 
-### Self-Hosted Mode
+### Direct Google OAuth (source build)
 
-For fully self-hosted deployments that don't depend on knap.ai, you can configure Knapsack to exchange OAuth tokens directly with Google:
+You can configure Knapsack to attempt direct Google OAuth token exchange with your own credentials. This alone does not make the app fully self-hosted:
 
 1. Create a Google Cloud project at https://console.cloud.google.com
 2. Enable the Gmail, Google Drive, and Google Calendar APIs
@@ -148,7 +150,7 @@ For fully self-hosted deployments that don't depend on knap.ai, you can configur
    export GOOGLE_CLIENT_SECRET=your-client-secret
    ```
 
-When `GOOGLE_CLIENT_SECRET` is set at runtime, Knapsack will exchange OAuth codes directly with Google's token endpoint instead of routing through knap.ai.
+When `GOOGLE_CLIENT_SECRET` is set at runtime, Knapsack attempts direct Google code exchange and refresh. On certain errors it falls back to the configured backend. Microsoft OAuth still requires the backend. See [self-hosting limitations](PRIVACY.md#own-oauth-credentials--self-hosting).
 
 ## Project Structure
 
