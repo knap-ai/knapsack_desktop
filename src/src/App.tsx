@@ -390,6 +390,7 @@ function App() {
     startRecording,
     stopRecording,
     isAnyRecording,
+    activeCaptureId,
     captureSafetyWarning,
     pauseRecording,
     isPaused,
@@ -1396,6 +1397,7 @@ function App() {
     startRecording,
     stopRecording,
     isAnyRecording,
+    activeCaptureId,
     captureSafetyWarning,
     pauseRecording,
     isPaused,
@@ -1404,10 +1406,15 @@ function App() {
   }
 
   useEffect(() => {
-    const unlistenPromise = listen('meeting_ended', async () => {
+    const unlistenPromise = listen('meeting_ended', async (event: Event<{ captureId?: string }>) => {
       try {
+        // Only a generation-qualified native event may offer Stop.
+        const captureId = event.payload?.captureId
+        if (!captureId) return
+        const native = await isRecordingStatus()
+        if (!native || !native.isRecording || native.captureId !== captureId) return
         openNotificationWindow(
-          undefined,
+          captureId,
           [
             {
               buttonText: 'Stop recording',
@@ -1718,7 +1725,7 @@ function App() {
   const startMeetingNotificationRef = useRef<
     (meetingId: string | null, openUrl: boolean, startRecord: boolean) => Promise<void>
   >(() => Promise.resolve())
-  const stopMeetingNotificationRef = useRef<() => Promise<void>>(() => Promise.resolve())
+  const stopMeetingNotificationRef = useRef<(captureId: string | null) => Promise<void>>(() => Promise.resolve())
 
   const { LLMBar: llmBar } = useLLMBar(addToLLMQueue, setChatStream, feed, handleError, userEmail)
 
@@ -1756,11 +1763,11 @@ function App() {
   const finishRecordingFlight = useRef(false)
   const [finishRecordingPending, setFinishRecordingPending] = useState(false)
   const finishActiveRecording = async () => {
-    if (!isAnyRecording || finishRecordingFlight.current) return
+    if (!isAnyRecording || !activeCaptureId || finishRecordingFlight.current) return
     finishRecordingFlight.current = true
     setFinishRecordingPending(true)
     try {
-      await invoke('emit_stop_events')
+      await invoke('emit_stop_events', { captureId: activeCaptureId })
     } catch {
       handleErrorContact('Could not stop recording. Try again from the active meeting.')
     } finally {
@@ -1770,10 +1777,14 @@ function App() {
   }
 
   // -- NOTIFICATION HANDLERS --
-  const stopMeetingNotification = async () => {
-    await invoke('emit_stop_events')
-    invoke('close_notification_window')
-    return
+  const stopMeetingNotification = async (captureId: string | null) => {
+    try {
+      if (captureId) await invoke('emit_stop_events', { captureId })
+    } catch {
+      handleErrorContact('The active recording changed. Open the meeting to stop it.')
+    } finally {
+      await invoke('close_notification_window')
+    }
   }
 
   const startMeetingNotification = async (
@@ -1827,8 +1838,8 @@ function App() {
   > = {
     meeting_start_notification_handler: async (meetingId: string | null) =>
       startMeetingNotificationRef.current(meetingId, true, true),
-    still_there_notification_handler: async (_meetingId: string | null) =>
-      stopMeetingNotificationRef.current(),
+    still_there_notification_handler: async (captureId: string | null) =>
+      stopMeetingNotificationRef.current(captureId),
     meeting_record_notification_handler: async (meetingId: string | null) =>
       startMeetingNotificationRef.current(meetingId, false, true),
     meeting_open_notification_handler: async (meetingId: string | null) =>
@@ -1960,7 +1971,7 @@ function App() {
             <button type="button" disabled={continueRecordingPending || finishRecordingPending}
               onClick={() => void keepRecording()}>Keep recording</button>
           )}
-          <button type="button" disabled={finishRecordingPending} aria-busy={finishRecordingPending}
+          <button type="button" disabled={finishRecordingPending || !activeCaptureId} aria-busy={finishRecordingPending}
             onClick={() => void finishActiveRecording()}>
             <strong>{finishRecordingPending ? 'Stopping…' : 'Stop & generate notes'}</strong>
           </button>

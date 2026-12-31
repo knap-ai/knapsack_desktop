@@ -10,6 +10,7 @@ function RecordingIndicator() {
   const [isDragging, setIsDragging] = useState(false)
   const [isActive, setIsActive] = useState(false)
   const [stopPending, setStopPending] = useState(false)
+  const [captureId, setCaptureId] = useState<string | null>(null)
   const [warning, setWarning] = useState<{ captureId: string; seconds: number } | null>(null)
   const [continuePending, setContinuePending] = useState(false)
   const [stopError, setStopError] = useState<string | null>(null)
@@ -32,10 +33,11 @@ function RecordingIndicator() {
         if (disposed || epoch !== captureEpoch || !status) return
         const active = status.isRecording && !status.isStarting && !status.isStopping
         setIsActive(active)
+        setCaptureId(active && status.captureId ? status.captureId : null)
         setWarning(active && status.captureId && status.safetyWarningSeconds
           ? { captureId: status.captureId, seconds: status.safetyWarningSeconds } : null)
         setSnapshotThread(active && typeof status.threadId === 'number' ? status.threadId : null)
-        if (!active) await invoke('hide_recording_indicator')
+        if (!active) await invoke('hide_inactive_recording_indicator')
       } catch {
         // A transient status failure is not evidence that capture stopped.
       } finally {
@@ -45,15 +47,15 @@ function RecordingIndicator() {
     const unlistenStart = listen('recording-indicator-show', () => {
       captureEpoch += 1
       setElapsed(0)
+      setCaptureId(null)
       setWarning(null)
       setStopError(null)
       setSnapshotStatus('')
       void refresh()
     })
     const unlistenStop = listen('recording-indicator-hide', () => {
-      setIsActive(false)
-      setWarning(null)
-      void invoke('hide_recording_indicator')
+      // A queued event is only a hint: native status determines visibility.
+      void refresh()
     })
     void refresh()
     const statusInterval = setInterval(refresh, 1000)
@@ -124,19 +126,19 @@ function RecordingIndicator() {
 
   const handleStop = useCallback(async (e: React.MouseEvent) => {
     e.stopPropagation()
-    if (stopPending) return
+    if (stopPending || !captureId) return
     setStopPending(true)
     setStopError(null)
     try {
       // The native command resolves the active thread and opens it before
       // requesting Stop. A chat/sidebar route need not have a meeting listener.
-      await invoke('emit_stop_events')
+      await invoke('emit_stop_events', { captureId })
     } catch (error) {
       setStopError(`Could not stop recording: ${String(error)}`)
     } finally {
       setStopPending(false)
     }
-  }, [stopPending])
+  }, [stopPending, captureId])
 
   return (
     <div
@@ -238,7 +240,7 @@ function RecordingIndicator() {
         <button
           onClick={handleStop}
           aria-label="Stop recording"
-          disabled={stopPending}
+          disabled={stopPending || !captureId}
           style={{
             display: 'flex',
             alignItems: 'center',

@@ -2247,6 +2247,7 @@ async fn run_app() {
       spotlight::show_recording_indicator,
       spotlight::restore_recording_indicator,
       spotlight::hide_recording_indicator,
+      spotlight::hide_inactive_recording_indicator,
       meeting_snapshots::take_meeting_snapshot,
       meeting_snapshots::list_meeting_snapshots,
       meeting_snapshots::read_meeting_snapshot,

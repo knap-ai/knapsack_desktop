@@ -1,16 +1,16 @@
 import { invoke } from '@tauri-apps/api/tauri'
 import React, { useRef, useState } from 'react'
-interface HeaderRecordingProps { isPaused: boolean; onOpenMeeting: () => void; compact?: boolean }
-const HeaderRecording: React.FC<HeaderRecordingProps> = ({ isPaused, onOpenMeeting, compact = false }) => {
+interface HeaderRecordingProps { isPaused: boolean; onOpenMeeting: () => void; compact?: boolean; captureId?: string | null }
+const HeaderRecording: React.FC<HeaderRecordingProps> = ({ isPaused, onOpenMeeting, compact = false, captureId }) => {
   const stopping = useRef(false)
   const [stopPending, setStopPending] = useState(false)
   const [stopFailed, setStopFailed] = useState(false)
   const requestStop = async () => {
-    if (stopping.current) return
+    if (stopping.current || !captureId) return
     stopping.current = true
     setStopPending(true)
     setStopFailed(false)
-    try { await invoke('emit_stop_events') }
+    try { await invoke('emit_stop_events', { captureId }) }
     catch { setStopFailed(true) }
     finally { stopping.current = false; setStopPending(false) }
   }
@@ -29,7 +29,7 @@ const HeaderRecording: React.FC<HeaderRecordingProps> = ({ isPaused, onOpenMeeti
       <button type="button" aria-label={stopFailed ? 'Retry stopping recording' : stopPending ? 'Stopping recording' : 'Stop recording'}
         title={stopFailed ? 'Could not stop. Try again.' : 'Stop recording'}
         className={`inline-flex min-h-7 min-w-7 items-center justify-center gap-1.5 rounded-lg px-1.5 font-medium text-[#a52d28] hover:bg-red-50 disabled:opacity-60 ${focus}`}
-        disabled={stopPending} aria-busy={stopPending} onClick={() => void requestStop()}>
+        disabled={stopPending || !captureId} aria-busy={stopPending} onClick={() => void requestStop()}>
         <span aria-hidden="true" className="h-2 w-2 rounded-[1px] bg-current" />
         {!compact && <span aria-hidden="true">{stopPending ? 'Stopping…' : 'Stop'}</span>}
       </button>

@@ -45,6 +45,7 @@ export interface RecordingContextProps {
     captureId?: string,
   ) => Promise<void>
   isAnyRecording: boolean
+  activeCaptureId?: string | null
   captureSafetyWarning?: { captureId: string; seconds: number } | null
   pauseRecording: () => Promise<void>
   isPaused: boolean
@@ -73,6 +74,7 @@ export const RecordingProvider: React.FC<RecordingProviderProps> = ({ children }
   const [loadingStates, setLoadingStates] = useState<Map<number, boolean>>(new Map())
   const [hasSynthesizedState, setHasSynthesizedState] = useState<Map<number, boolean>>(new Map())
   const [isAnyRecording, setIsAnyRecording] = useState(false)
+  const [activeCaptureId, setActiveCaptureId] = useState<string | null>(null)
   const [captureSafetyWarning, setCaptureSafetyWarning] = useState<{ captureId: string; seconds: number } | null>(null)
   const [activeRecordingThreadId, setActiveRecordingThreadId] = useState<number | null>(null)
   const activeRecordingThreadIdRef = useRef<number | null>(null)
@@ -134,6 +136,7 @@ export const RecordingProvider: React.FC<RecordingProviderProps> = ({ children }
       try {
         const native = await isRecordingStatus()
         if (!disposed && native) {
+          setActiveCaptureId(native.isRecording && native.captureId ? native.captureId : null)
           const warning = native.isRecording && native.captureId && native.safetyWarningSeconds
             ? { captureId: native.captureId, seconds: native.safetyWarningSeconds } : null
           setCaptureSafetyWarning(previous => previous?.captureId === warning?.captureId && previous?.seconds === warning?.seconds ? previous : warning)
@@ -423,12 +426,13 @@ export const RecordingProvider: React.FC<RecordingProviderProps> = ({ children }
     startRecording,
     stopRecording,
     isAnyRecording,
+    activeCaptureId,
     captureSafetyWarning,
     pauseRecording,
     isPaused,
     generateNotes,
     hasSynthesized,
-  }), [isRecording, setIsRecording, activeRecordingThreadId, startingRecordingThreadId, isLoadingNotes, startRecording, stopRecording, isAnyRecording, captureSafetyWarning, pauseRecording, isPaused, generateNotes, hasSynthesized])
+  }), [isRecording, setIsRecording, activeRecordingThreadId, startingRecordingThreadId, isLoadingNotes, startRecording, stopRecording, isAnyRecording, activeCaptureId, captureSafetyWarning, pauseRecording, isPaused, generateNotes, hasSynthesized])
 
   return (
     <RecordingContext.Provider value={contextValue}>

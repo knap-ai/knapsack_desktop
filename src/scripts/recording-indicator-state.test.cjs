@@ -59,33 +59,33 @@ function findButton(node, predicate = () => true) {
 test('an idle backend dismisses a phantom indicator and never starts its timer', async () => {
   const app = mountIndicator({ success: true, isRecording: false })
   app.render(); await flush(); app.render()
-  assert.deepEqual(app.calls, ['hide_recording_indicator'])
+  assert.deepEqual(app.calls, ['hide_inactive_recording_indicator'])
   assert.equal(app.intervals.size, 1, 'only the status poll runs while idle')
 })
 
 test('capture starts the timer; stopping or failed startup hides it and stops ticking', async () => {
   for (const next of [{ isRecording: false }, { isRecording: true, isStarting: true }, { isRecording: false, isStopping: true }]) {
-    const app = mountIndicator({ success: true, isRecording: true, threadId: 42 })
+    const app = mountIndicator({ success: true, isRecording: true, threadId: 42, captureId: 'capture-a' })
     app.render(); await flush(); app.render()
     assert.equal(app.intervals.size, 2)
     assert.deepEqual(app.calls, [])
     app.setStatus({ success: true, ...next })
     await [...app.intervals.values()][0](); app.render()
-    assert.deepEqual(app.calls, ['hide_recording_indicator'])
+    assert.deepEqual(app.calls, ['hide_inactive_recording_indicator'])
     assert.equal(app.intervals.size, 1)
   }
 })
 
 test('Stop invokes the native active-meeting route without a mounted meeting listener', async () => {
-  const app = mountIndicator({ success: true, isRecording: true, threadId: 42 })
+  const app = mountIndicator({ success: true, isRecording: true, threadId: 42, captureId: 'capture-a' })
   app.render(); await flush()
   const button = findButton(app.render())
   await button.props.onClick({ stopPropagation() {} })
-  assert.deepEqual(app.calls, ['emit_stop_events'])
+  assert.deepEqual(app.calls, [['emit_stop_events', 'capture-a']])
 })
 
 test('a status transport failure does not claim an active recording stopped', async () => {
-  const app = mountIndicator({ success: true, isRecording: true, threadId: 42 })
+  const app = mountIndicator({ success: true, isRecording: true, threadId: 42, captureId: 'capture-a' })
   app.render(); await flush(); app.render()
   app.setStatus(false)
   await [...app.intervals.values()][0](); app.render()
@@ -105,7 +105,7 @@ test('an idle response issued before capture starts cannot hide the new recordin
   const oldResponse = new Promise(resolve => { resolveIdle = resolve })
   const app = mountIndicator(oldResponse)
   app.render()
-  app.setStatus({ success: true, isRecording: true, threadId: 42 })
+  app.setStatus({ success: true, isRecording: true, threadId: 42, captureId: 'capture-a' })
   app.listeners.get('recording-indicator-show')()
   resolveIdle({ success: true, isRecording: false })
   await flush()
@@ -169,4 +169,19 @@ test('safety continuation is shown only for the current warned capture and carri
   app.setStatus({ success: true, isRecording: true, threadId: 42, captureId: 'replacement', safetyWarningSeconds: null })
   await [...app.intervals.values()][0]()
   assert.equal(keep(app.render()), undefined)
+})
+
+test('a delayed old Stop and hide hint cannot bind to or hide a replacement', async () => {
+  const app = mountIndicator({ success: true, isRecording: true, threadId: 42, captureId: 'old' })
+  app.render(); await flush()
+  const oldStop = findButton(app.render())
+  app.setStatus({ success: true, isRecording: true, threadId: 42, captureId: 'replacement' })
+  await [...app.intervals.values()][0](); app.render()
+  await oldStop.props.onClick({ stopPropagation() {} })
+  assert.deepEqual(app.calls, [['emit_stop_events', 'old']])
+  app.listeners.get('recording-indicator-hide')()
+  await flush(); app.render()
+  assert.deepEqual(app.calls, [['emit_stop_events', 'old']])
+  await findButton(app.render()).props.onClick({ stopPropagation() {} })
+  assert.deepEqual(app.calls, [['emit_stop_events', 'old'], ['emit_stop_events', 'replacement']])
 })

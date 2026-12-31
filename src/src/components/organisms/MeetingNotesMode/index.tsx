@@ -1392,15 +1392,12 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
     try {
       // An automatic event is already bound to the native generation. Manual
       // controls bind to the confirmed capture before awaiting save settings.
-      let captureId = expectedCaptureId
-      if (!captureId) {
-        const status = await isRecordingStatus()
-        if (!status || !status.isRecording || status.threadId !== thread.id || !status.captureId ||
-          activeNotesThreadIdRef.current !== thread.id) {
-          handleErrorContact('The active recording changed. Open it again before stopping.')
-          return
-        }
-        captureId = status.captureId
+      const captureId = expectedCaptureId || recordingHandlers.activeCaptureId
+      const status = await isRecordingStatus()
+      if (!captureId || !status || !status.isRecording || status.threadId !== thread.id ||
+        status.captureId !== captureId || activeNotesThreadIdRef.current !== thread.id) {
+        handleErrorContact('The active recording changed. Open it again before stopping.')
+        return
       }
       await handleStopRecording(type, captureId)
     } finally {

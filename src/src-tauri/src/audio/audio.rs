@@ -2136,13 +2136,8 @@ async fn stream_audio(
 async fn handle_stop_events(
   app_handle: &tauri::AppHandle,
   recording_state: &RecordingState,
+  capture_id: &str,
 ) -> Result<(), Error> {
-  if !recording_state.capture_is_active() {
-    if let Some(window) = app_handle.get_window("recording-indicator") {
-      let _ = window.hide();
-    }
-    return Ok(());
-  }
   let (thread_id, expected_gate) = {
     let _lifecycle = RECORDING_LIFECYCLE_LOCK.lock().unwrap();
     if !recording_state.capture_is_active() { return Ok(()); }
@@ -2150,6 +2145,9 @@ async fn handle_stop_events(
       .ok_or_else(|| Error::KSError("The active recording has no meeting identity.".into()))?;
     let gate = recording_state.capture_gate.lock().unwrap().clone()
       .ok_or_else(|| Error::KSError("The active recording has no capture identity.".into()))?;
+    if gate.capture_id() != capture_id {
+      return Err(Error::KSError("The active recording changed before Stop.".into()));
+    }
     (thread_id, gate)
   };
 
@@ -2195,8 +2193,9 @@ async fn handle_stop_events(
 pub async fn emit_stop_events(
   app_handle: tauri::AppHandle,
   recording_state: tauri::State<'_, RecordingState>,
+  capture_id: String,
 ) -> Result<(), String> {
-  match handle_stop_events(&app_handle, &recording_state).await {
+  match handle_stop_events(&app_handle, &recording_state, &capture_id).await {
     Ok(_) => Ok(()),
     Err(e) => {
       let err_msg = format!("Error in stop Recording from tauri command: {:?}", e);
