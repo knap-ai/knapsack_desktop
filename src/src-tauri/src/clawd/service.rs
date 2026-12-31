@@ -16880,24 +16880,21 @@ async fn exchange_knapsack_code(
     .json(&serde_json::json!({ "code": code }))
     .send()
     .await
-    .map_err(|e| {
-      log::error!("[knapsack_auth] exchange request failed: {}", e);
-      format!("Connection failed: {}", e)
+    .map_err(|_| {
+      log::warn!("[knapsack_auth] exchange request failed");
+      "Could not reach the Knapsack sign-in service.".to_string()
     })?;
 
   let status = resp.status();
-  let body_text = resp.text().await.unwrap_or_default();
   if !status.is_success() {
-    log::error!(
-      "[knapsack_auth] exchange endpoint returned {}: {}",
-      status,
-      body_text
-    );
+    // Sign-in errors can carry credential material. Retain only the status;
+    // never read/log the raw response body or include it in a user message.
+    log::warn!("[knapsack_auth] exchange endpoint returned {}", status);
     return Err(format!("Sign-in failed ({})", status));
   }
 
-  serde_json::from_str(&body_text).map_err(|e| {
-    log::error!("[knapsack_auth] failed to parse exchange response: {}", e);
+  resp.json::<DesktopSignInApiResponse>().await.map_err(|_| {
+    log::warn!("[knapsack_auth] invalid exchange response");
     "Invalid server response".to_string()
   })
 }
@@ -17024,11 +17021,9 @@ mod broker_restore_state_tests {
 static BROKER_RESTORE: once_cell::sync::Lazy<std::sync::Mutex<BrokerRestoreState>> =
   once_cell::sync::Lazy::new(|| std::sync::Mutex::new(BrokerRestoreState::default()));
 
-/// Start a narrowly scoped sign-in for a previously linked local account.
-/// The native API token protects this endpoint; the callback carries a
-/// single-use random path state, since Studio appends its own code query.
-/// Return only a local session-expiry hint, not bearer credentials or proof
-/// that an upstream provider grant is currently healthy.
+/// Return only a local Google-broker expiry hint, not bearer credentials or
+/// proof that an upstream provider grant is healthy. Direct Google OAuth
+/// may still work when a self-hosted client has an independent credential.
 #[get("/api/clawd/service/native-broker-status")]
 pub async fn native_broker_status() -> impl Responder {
   if crate::qa_launch::is_synthetic_build() { return crate::qa_api::denied(); }
@@ -17045,10 +17040,13 @@ pub async fn native_broker_status() -> impl Responder {
   HttpResponse::Ok().json(serde_json::json!({"success":true,"owners_needing_sign_in":owners}))
 }
 
+/// Start a narrowly scoped sign-in for a previously linked local account.
+/// The native API token protects this endpoint; the callback carries a
+/// single-use random path state, since Studio appends its own code query.
 #[post("/api/clawd/service/restore-broker-session")]
 pub async fn restore_broker_session_start(payload: web::Json<BrokerRestoreStart>) -> impl Responder {
   if crate::qa_launch::is_synthetic_build() { return crate::qa_api::denied(); }
-  let Some(snapshot) = crate::connections::utils::broker_session_snapshot(payload.owner_email.trim()) else {
+  let Some(snapshot) = crate::connections::utils::broker_session_snapshot(payload.owner_email.as_str()) else {
     return HttpResponse::BadRequest().json(serde_json::json!({"success":false,
       "message":"No saved Knapsack account sign-in was found for this connection."}));
   };
@@ -17741,6 +17739,8 @@ fn oauth_html_page(success: bool, message: &str) -> HttpResponse {
   );
 
   HttpResponse::Ok()
+    .insert_header(("Cache-Control", "no-store"))
+    .insert_header(("Referrer-Policy", "no-referrer"))
     .content_type("text/html; charset=utf-8")
     .body(html)
 }
