@@ -91,6 +91,17 @@ jobs:
         working-directory: src
         run: npm run test:gateway-startup
 
+      - name: Test native broker account recovery and callback privacy
+        working-directory: src
+        env:
+          VITE_KN_API_SERVER: http://127.0.0.1:8897
+          VITE_GOOGLE_CLIENT_ID: unused
+        run: |
+          cargo test --manifest-path src-tauri/Cargo.toml --no-default-features broker_refresh_tests -- --test-threads=1
+          cargo test --manifest-path src-tauri/Cargo.toml --no-default-features broker_restore_state_tests -- --test-threads=1
+          cargo test --manifest-path src-tauri/Cargo.toml --no-default-features private_route_log_tests -- --test-threads=1
+          cargo test --manifest-path src-tauri/Cargo.toml --no-default-features only_external_callback_routes_are_public -- --test-threads=1
+
       - name: Report clawdbot duplicates before prune
         working-directory: src
         run: node scripts/report-clawdbot-duplicates.cjs
