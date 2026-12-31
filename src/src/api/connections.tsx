@@ -272,7 +272,7 @@ export async function getConnections(
     if (status.ok && body?.success === true && Array.isArray(body.owners_needing_sign_in)) {
       ownersNeedingSignIn = new Set(body.owners_needing_sign_in
         .filter((owner: unknown): owner is string => typeof owner === 'string')
-        .map((owner: string) => owner.trim().toLowerCase()))
+        .map((owner: string) => owner))
     }
   } catch (error) {
     if (options?.signal?.aborted) throw error
@@ -318,7 +318,7 @@ export async function getConnections(
           calendarAccountEmail,
           ownerEmail,
           brokerSessionNeedsSignIn: multiAccountScopes.has(scope as ConnectionKeys) &&
-            ownersNeedingSignIn.has((calendarAccountEmail || ownerEmail).trim().toLowerCase()),
+            ownersNeedingSignIn.has(calendarAccountEmail || ownerEmail),
         } as Connection,
       }
     },
