@@ -17027,6 +17027,24 @@ static BROKER_RESTORE: once_cell::sync::Lazy<std::sync::Mutex<BrokerRestoreState
 /// Start a narrowly scoped sign-in for a previously linked local account.
 /// The native API token protects this endpoint; the callback carries a
 /// single-use random path state, since Studio appends its own code query.
+/// Return only a local session-expiry hint, not bearer credentials or proof
+/// that an upstream provider grant is currently healthy.
+#[get("/api/clawd/service/native-broker-status")]
+pub async fn native_broker_status() -> impl Responder {
+  if crate::qa_launch::is_synthetic_build() { return crate::qa_api::denied(); }
+  // A self-hosted Google OAuth client may refresh without the first-party broker.
+  if std::env::var("GOOGLE_CLIENT_SECRET").ok().is_some_and(|secret| !secret.trim().is_empty()) {
+    return HttpResponse::Ok().json(serde_json::json!({"success":true,"owners_needing_sign_in":[]}));
+  }
+  let Ok(users) = crate::db::models::user::User::find_all_with_email() else {
+    return HttpResponse::ServiceUnavailable().json(serde_json::json!({"success":false}));
+  };
+  let owners = users.into_iter().map(|user| user.email)
+    .filter(|email| crate::connections::utils::broker_session_needs_sign_in(email))
+    .collect::<Vec<_>>();
+  HttpResponse::Ok().json(serde_json::json!({"success":true,"owners_needing_sign_in":owners}))
+}
+
 #[post("/api/clawd/service/restore-broker-session")]
 pub async fn restore_broker_session_start(payload: web::Json<BrokerRestoreStart>) -> impl Responder {
   if crate::qa_launch::is_synthetic_build() { return crate::qa_api::denied(); }
