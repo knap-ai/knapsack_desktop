@@ -69,6 +69,13 @@ jobs:
           VITE_GOOGLE_CLIENT_ID: unused
         run: cargo test --manifest-path src-tauri/Cargo.toml --no-default-features workspaces::timeline::tests -- --test-threads=1
 
+      - name: Test rolling log storage and retention
+        working-directory: src
+        env:
+          VITE_KN_API_SERVER: http://127.0.0.1:8897
+          VITE_GOOGLE_CLIENT_ID: unused
+        run: cargo test --manifest-path src-tauri/Cargo.toml --no-default-features utils::log::tests -- --test-threads=1
+
       - name: Test Desktop-only recovered copy storage and boundaries
         working-directory: src
         run: npm run test:desktop-recovered-copy
