@@ -395,6 +395,7 @@ pub async fn start_recording(
   }
 
   let capture_gate = Arc::new(super::capture_lifecycle::CaptureGate::new());
+  let watchdog_gate = capture_gate.clone();
   *recording_state.capture_gate.lock().unwrap() = Some(capture_gate.clone());
   *recording_state.snapshot_profile.lock().unwrap() = snapshot_profile;
   recording_state.is_starting.store(true, Ordering::Relaxed);
@@ -600,6 +601,17 @@ pub async fn start_recording(
     let _ = indicator_window.emit("recording-indicator-show", {});
   }
 
+  // A native watchdog belongs to this capture generation, not to the webview
+  // or scheduled calendar event. Start it only after both audio workers and
+  // the capture receipt are ready. Synthetic QA must never show a dialog.
+  if !crate::qa_launch::is_synthetic_build() {
+    let watchdog_state = recording_state.get_ref().clone();
+    let watchdog_app = app_handle.get_ref().clone();
+    handle.spawn(run_capture_safety_watchdog(
+      watchdog_app, watchdog_state, thread_id, watchdog_gate,
+    ));
+  }
+
   Ok(HttpResponse::Ok().body("Recording started successfully"))
 }
 
@@ -634,6 +646,149 @@ impl Drop for StopFinalizationGuard {
 enum StopAdmissionError { Starting, Inactive, DifferentMeeting, DifferentCapture }
 
 type CaptureGeneration = Arc<super::capture_lifecycle::CaptureGate>;
+
+// Emergency capture bound, NOT a meeting-end detector. Normal scheduled
+// overruns, silence and device switching must not end an ordinary meeting.
+const CAPTURE_SAFETY_LIMIT: Duration = Duration::from_secs(12 * 60 * 60);
+const CAPTURE_SAFETY_GRACE: Duration = Duration::from_secs(10 * 60);
+
+#[derive(Debug, PartialEq, Eq)]
+enum CaptureSafetyAction {
+  Wait,
+  Warn,
+  Stop,
+  Finished,
+}
+
+struct CaptureSafetyLease {
+  deadline: Instant,
+  warned: bool,
+  stopped: bool,
+}
+
+impl CaptureSafetyLease {
+  fn new(now: Instant) -> Self {
+    Self { deadline: now + CAPTURE_SAFETY_LIMIT, warned: false, stopped: false }
+  }
+
+  fn tick(&mut self, now: Instant) -> CaptureSafetyAction {
+    if self.stopped { return CaptureSafetyAction::Finished; }
+    if !self.warned && now >= self.deadline - CAPTURE_SAFETY_GRACE {
+      self.warned = true;
+      // If the process slept or the scheduler was suspended, allow the full
+      // grace period on resumption rather than silently cutting off the call.
+      self.deadline = self.deadline.max(now + CAPTURE_SAFETY_GRACE);
+      return CaptureSafetyAction::Warn;
+    }
+    if self.warned && now >= self.deadline {
+      self.stopped = true;
+      return CaptureSafetyAction::Stop;
+    }
+    CaptureSafetyAction::Wait
+  }
+
+  fn next_check(&self) -> Instant {
+    if self.warned { self.deadline } else { self.deadline - CAPTURE_SAFETY_GRACE }
+  }
+
+  fn warning_remaining(&self, now: Instant) -> Option<Duration> {
+    if self.warned && !self.stopped && now < self.deadline {
+      Some(self.deadline - now)
+    } else {
+      None
+    }
+  }
+
+  fn continue_recording(&mut self, now: Instant) -> bool {
+    if self.warning_remaining(now).is_none() { return false; }
+    self.deadline = now + CAPTURE_SAFETY_LIMIT;
+    self.warned = false;
+    true
+  }
+}
+
+async fn run_capture_safety_watchdog(
+  app: tauri::AppHandle,
+  recording: RecordingState,
+  thread_id: u64,
+  gate: CaptureGeneration,
+) {
+  let lease = Arc::new(Mutex::new(CaptureSafetyLease::new(Instant::now())));
+  loop {
+    if !gate.running().load(Ordering::Acquire) { return; }
+    let (action, wake_at) = {
+      let mut lease = lease.lock().unwrap();
+      let action = lease.tick(Instant::now());
+      (action, lease.next_check())
+    };
+    match action {
+      CaptureSafetyAction::Wait => {}
+      CaptureSafetyAction::Warn => {
+        let warning_lease = lease.clone();
+        let warning_gate = gate.clone();
+        // Native dialogs do not depend on a mounted meeting Notes listener.
+        // Check again on the UI thread: a delayed prompt for a stopped capture
+        // must not appear over a replacement recording.
+        if let Err(error) = app.run_on_main_thread(move || {
+          if !warning_gate.running().load(Ordering::Acquire) { return; }
+          let remaining = warning_lease.lock().unwrap().warning_remaining(Instant::now());
+          let Some(remaining) = remaining else { return; };
+          let minutes = (remaining.as_secs().saturating_add(59) / 60).max(1);
+          let message = format!(
+            "This recording has been running for nearly 12 hours. To prevent unattended recording, Knapsack will stop and preserve the capture in about {minutes} min. Choose Yes to continue for another 12 hours, or No to let it stop. You can also stop it manually.",
+          );
+          tauri::api::dialog::ask(
+            None::<&Window>, "Recording safety check", message,
+            move |keep_recording| {
+              // A late answer can neither reopen a closed capture nor extend
+              // an expired lease. The callback owns only this generation.
+              if keep_recording && warning_gate.running().load(Ordering::Acquire) {
+                warning_lease.lock().unwrap().continue_recording(Instant::now());
+              }
+            },
+          );
+        }) {
+          log::warn!("[recording] could not schedule unattended-capture warning: {error}");
+        }
+      }
+      CaptureSafetyAction::Stop => {
+        if !gate.running().load(Ordering::Acquire) { return; }
+        // Same admission/cutoff and recovery path as manual native Stop.
+        // Passing the immutable generation prevents stopping a replacement
+        // capture even if it belongs to the same meeting. Do not export audio,
+        // request automatic notes, or clear already captured material.
+        log::info!("[recording] unattended-capture safety limit reached");
+        let response = finalize_recording(
+          StopRecordingRequest { thread_id, event_id: 0, save_transcript: false },
+          &recording, &app, Some(&gate),
+        ).await;
+        let status = response.status();
+        if status != actix_web::http::StatusCode::CONFLICT
+          && status != actix_web::http::StatusCode::BAD_REQUEST
+        {
+          let message = if status.is_success() {
+            "Recording stopped at the safety limit. Open the meeting to review the saved transcript or generate notes."
+          } else {
+            "Recording stopped at the safety limit. Open the meeting to check the saved audio and recovery options."
+          };
+          let _ = tauri::api::notification::Notification::new(&app.config().tauri.bundle.identifier)
+            .title("Knapsack recording stopped")
+            .body(message)
+            .show();
+        }
+        return;
+      }
+      CaptureSafetyAction::Finished => return,
+    }
+    // Manual stop cancels the watchdog immediately. If the user extends the
+    // lease, the old deadline wake just observes the next warning time.
+    tokio::select! {
+      biased;
+      _ = gate.closed() => return,
+      _ = tokio::time::sleep_until(wake_at) => {}
+    }
+  }
+}
 
 #[cfg(any(test, knapsack_synthetic_qa))]
 fn admit_recording_stop(recording_state: &RecordingState, thread_id: u64) -> Result<StopFinalizationGuard, StopAdmissionError> {
@@ -752,7 +907,11 @@ async fn finalize_recording(
     Err(StopAdmissionError::DifferentMeeting | StopAdmissionError::DifferentCapture) => return HttpResponse::Conflict().body("The active recording changed. Open the active meeting to stop it."),
     Err(StopAdmissionError::Inactive) => {
       log::warn!("[recording] stop_recording called but no recording in progress");
-      if let Some(window) = app_handle.get_window("recording-indicator") { let _ = window.hide(); }
+      // A generation-bound watchdog/fallback may lose to a manual stop.
+      // Do not hide a replacement capture's indicator from that stale path.
+      if expected_gate.is_none() {
+        if let Some(window) = app_handle.get_window("recording-indicator") { let _ = window.hide(); }
+      }
       return HttpResponse::BadRequest().body("No recording in progress");
     }
   };
@@ -1975,6 +2134,7 @@ async fn stream_audio(
 
     // No automatic Stop on scheduled overrun, device switching, silence or
     // a CoreAudio query error. Those do not establish that a call ended.
+    // The separate native emergency watchdog bounds unattended capture.
 
   }
 
@@ -2325,6 +2485,74 @@ mod tests {
   }
 
   use super::*;
+
+  #[test]
+  fn synthetic_qa_recording_safety_warns_once_and_finalizes_once() {
+    let start = Instant::now();
+    let mut lease = CaptureSafetyLease::new(start);
+    let warn = start + CAPTURE_SAFETY_LIMIT - CAPTURE_SAFETY_GRACE;
+    let stop = start + CAPTURE_SAFETY_LIMIT;
+    assert_eq!(lease.next_check(), warn);
+    assert_eq!(lease.tick(start + Duration::from_secs(3 * 60 * 60)), CaptureSafetyAction::Wait);
+    assert!(!lease.continue_recording(start));
+    assert_eq!(lease.tick(warn), CaptureSafetyAction::Warn);
+    assert_eq!(lease.warning_remaining(warn), Some(CAPTURE_SAFETY_GRACE));
+    assert_eq!(lease.next_check(), stop);
+    assert_eq!(lease.tick(warn + Duration::from_secs(1)), CaptureSafetyAction::Wait);
+    assert!(!lease.continue_recording(stop));
+    assert_eq!(lease.tick(stop), CaptureSafetyAction::Stop);
+    assert_eq!(lease.tick(stop + Duration::from_secs(1)), CaptureSafetyAction::Finished);
+    assert!(!lease.continue_recording(stop + Duration::from_secs(1)));
+  }
+
+  #[test]
+  fn synthetic_qa_recording_safety_explicit_continuation_extends_only_current_lease() {
+    let start = Instant::now();
+    let mut lease = CaptureSafetyLease::new(start);
+    let warn = start + CAPTURE_SAFETY_LIMIT - CAPTURE_SAFETY_GRACE;
+    let confirmed = warn + Duration::from_secs(10);
+    assert_eq!(lease.tick(warn), CaptureSafetyAction::Warn);
+    assert!(lease.continue_recording(confirmed));
+    assert!(!lease.continue_recording(confirmed)); // no repeated extension
+    assert_eq!(lease.tick(start + CAPTURE_SAFETY_LIMIT), CaptureSafetyAction::Wait);
+    let next_warning = confirmed + CAPTURE_SAFETY_LIMIT - CAPTURE_SAFETY_GRACE;
+    assert_eq!(lease.next_check(), next_warning);
+    assert_eq!(lease.tick(next_warning), CaptureSafetyAction::Warn);
+    assert_eq!(lease.tick(confirmed + CAPTURE_SAFETY_LIMIT), CaptureSafetyAction::Stop);
+  }
+
+  #[test]
+  fn synthetic_qa_recording_safety_resumption_receives_full_warning_grace() {
+    let start = Instant::now();
+    let resumed = start + Duration::from_secs(14 * 60 * 60);
+    let mut lease = CaptureSafetyLease::new(start);
+    assert_eq!(lease.tick(resumed), CaptureSafetyAction::Warn);
+    assert_eq!(lease.warning_remaining(resumed), Some(CAPTURE_SAFETY_GRACE));
+    assert_eq!(lease.tick(resumed + CAPTURE_SAFETY_GRACE - Duration::from_secs(1)), CaptureSafetyAction::Wait);
+    assert_eq!(lease.tick(resumed + CAPTURE_SAFETY_GRACE), CaptureSafetyAction::Stop);
+  }
+
+  #[test]
+  fn synthetic_qa_recording_safety_expired_generation_cannot_stop_replacement() {
+    let start = Instant::now();
+    let mut lease = CaptureSafetyLease::new(start);
+    let warn = start + CAPTURE_SAFETY_LIMIT - CAPTURE_SAFETY_GRACE;
+    assert_eq!(lease.tick(warn), CaptureSafetyAction::Warn);
+    assert_eq!(lease.tick(start + CAPTURE_SAFETY_LIMIT), CaptureSafetyAction::Stop);
+    let state = RecordingState::default();
+    let old = Arc::new(super::super::capture_lifecycle::CaptureGate::new());
+    old.close();
+    let replacement = Arc::new(super::super::capture_lifecycle::CaptureGate::new());
+    *state.capture_gate.lock().unwrap() = Some(replacement.clone());
+    *state.thread_id.lock().unwrap() = Some(42);
+    state.is_recording.store(true, Ordering::Relaxed);
+    assert_eq!(
+      admit_recording_stop_for_capture(&state, 42, Some(&old)).err(),
+      Some(StopAdmissionError::DifferentCapture),
+    );
+    assert!(replacement.enter().is_some());
+    assert!(state.capture_is_active());
+  }
 
   #[cfg(knapsack_synthetic_qa)]
   #[tokio::test]
