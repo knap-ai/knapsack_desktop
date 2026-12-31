@@ -39,6 +39,11 @@ impl ApiAuth {
 }
 
 fn is_public_desktop_path(path: &str) -> bool {
+  // Only the random, one-use callback path is public. The restore start
+  // remains behind the native API token.
+  if let Some(state) = path.strip_prefix("/api/auth/knapsack-broker-callback/") {
+    return uuid::Uuid::parse_str(state).is_ok_and(|id| id.to_string() == state);
+  }
   matches!(
     path,
     "/"
@@ -173,6 +178,10 @@ mod tests {
   #[test]
   fn only_external_callback_routes_are_public() {
     assert!(is_public_desktop_path("/api/clawd/oauth/callback"));
+    assert!(is_public_desktop_path("/api/auth/knapsack-broker-callback/12345678-1234-1234-1234-123456789abc"));
+    assert!(!is_public_desktop_path("/api/auth/knapsack-broker-callback/invalid"));
+    assert!(!is_public_desktop_path("/api/auth/knapsack-broker-callback/12345678-1234-1234-1234-123456789abc/extra"));
+    assert!(!is_public_desktop_path("/api/clawd/service/restore-broker-session"));
     assert!(is_public_desktop_path("/api/knapsack/google/signin"));
     assert!(is_public_desktop_path("/api/knapsack/focus"));
     assert!(!is_public_desktop_path("/api/clawd/service/get-api-key"));
