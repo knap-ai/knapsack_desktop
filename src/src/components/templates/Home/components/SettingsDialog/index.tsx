@@ -874,11 +874,14 @@ export const SettingsDialog = ({
     if (!isOpen) return
     const refreshAfterRestore = () => {
       void loadSettingsConnections().catch(() => {})
-      setBrokerRestoreMessage('Knapsack sign-in restored. Data sync will resume; your authorizations are unchanged.')
+      if (googlePrimaryEmail) {
+        void Promise.resolve(fetchConnections(googlePrimaryEmail)).catch(() => {})
+      }
+      setBrokerRestoreMessage('Knapsack sign-in restored. Authorizations are unchanged; the next data refresh will verify access.')
     }
     const unlisten = listen('native-broker-restored', refreshAfterRestore)
     return () => { void unlisten.then(dispose => dispose()) }
-  }, [isOpen, loadSettingsConnections])
+  }, [isOpen, loadSettingsConnections, googlePrimaryEmail, fetchConnections])
 
   const loadSlackOauthAccounts = useCallback(async () => {
     try {
