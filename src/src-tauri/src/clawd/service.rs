@@ -16953,6 +16953,138 @@ pub struct KnapsackCallbackQuery {
   pub code: Option<String>,
 }
 
+
+#[derive(Deserialize)]
+pub struct BrokerRestoreStart {
+  pub owner_email: String,
+}
+
+struct PendingBrokerRestore {
+  state: uuid::Uuid,
+  snapshot: crate::connections::utils::BrokerSessionSnapshot,
+  created: std::time::Instant,
+  generation: u64,
+}
+
+#[derive(Default)]
+struct BrokerRestoreState {
+  generation: u64,
+  pending: Option<PendingBrokerRestore>,
+}
+
+impl BrokerRestoreState {
+  fn start(&mut self, snapshot: crate::connections::utils::BrokerSessionSnapshot) -> Option<uuid::Uuid> {
+    self.generation = self.generation.checked_add(1)?;
+    let state = uuid::Uuid::new_v4();
+    self.pending = Some(PendingBrokerRestore {
+      state, snapshot, created: std::time::Instant::now(), generation: self.generation,
+    });
+    Some(state)
+  }
+
+  fn take(&mut self, state: uuid::Uuid, now: std::time::Instant) -> Option<PendingBrokerRestore> {
+    if self.pending.as_ref()?.state != state { return None; }
+    let pending = self.pending.take()?;
+    if now.saturating_duration_since(pending.created).as_secs() >= 300 { return None; }
+    Some(pending)
+  }
+
+  fn current(&self, pending: &PendingBrokerRestore) -> bool {
+    self.generation == pending.generation && pending.created.elapsed().as_secs() < 300
+  }
+}
+
+#[cfg(test)]
+mod broker_restore_state_tests {
+  use super::*;
+  use crate::connections::utils::synthetic_broker_snapshot;
+
+  #[test]
+  fn state_is_one_use_and_a_new_start_fences_old_completion() {
+    let mut flow = BrokerRestoreState::default();
+    let old = flow.start(synthetic_broker_snapshot()).unwrap();
+    assert!(flow.take(uuid::Uuid::new_v4(), std::time::Instant::now()).is_none());
+    let pending = flow.take(old, std::time::Instant::now()).unwrap();
+    assert!(flow.take(old, std::time::Instant::now()).is_none());
+    assert!(flow.current(&pending));
+    let next = flow.start(synthetic_broker_snapshot()).unwrap();
+    assert!(!flow.current(&pending));
+    assert!(flow.take(next, std::time::Instant::now()).is_some());
+  }
+
+  #[test]
+  fn expired_callback_does_not_restore() {
+    let mut flow = BrokerRestoreState::default();
+    let state = flow.start(synthetic_broker_snapshot()).unwrap();
+    let after_expiry = flow.pending.as_ref().unwrap().created + std::time::Duration::from_secs(301);
+    assert!(flow.take(state, after_expiry).is_none());
+  }
+}
+
+static BROKER_RESTORE: once_cell::sync::Lazy<std::sync::Mutex<BrokerRestoreState>> =
+  once_cell::sync::Lazy::new(|| std::sync::Mutex::new(BrokerRestoreState::default()));
+
+/// Start a narrowly scoped sign-in for a previously linked local account.
+/// The native API token protects this endpoint; the callback carries a
+/// single-use random path state, since Studio appends its own code query.
+#[post("/api/clawd/service/restore-broker-session")]
+pub async fn restore_broker_session_start(payload: web::Json<BrokerRestoreStart>) -> impl Responder {
+  if crate::qa_launch::is_synthetic_build() { return crate::qa_api::denied(); }
+  let Some(snapshot) = crate::connections::utils::broker_session_snapshot(payload.owner_email.trim()) else {
+    return HttpResponse::BadRequest().json(serde_json::json!({"success":false,
+      "message":"No saved Knapsack account sign-in was found for this connection."}));
+  };
+  let state = BROKER_RESTORE.lock().ok().and_then(|mut pending| pending.start(snapshot));
+  match state {
+    Some(state) => HttpResponse::Ok().json(serde_json::json!({"success":true,"state":state.to_string()})),
+    None => HttpResponse::ServiceUnavailable().json(serde_json::json!({"success":false,
+      "message":"Could not start account sign-in. Try again."})),
+  }
+}
+
+#[get("/api/auth/knapsack-broker-callback/{state}")]
+pub async fn restore_broker_session_callback(
+  app_handle: web::Data<tauri::AppHandle>,
+  state: web::Path<String>,
+  query: web::Query<KnapsackCallbackQuery>,
+) -> impl Responder {
+  if crate::qa_launch::is_synthetic_build() { return crate::qa_api::denied(); }
+  let Ok(state) = uuid::Uuid::parse_str(&state) else {
+    return oauth_html_page(false, "Invalid account sign-in state. Open Settings and try again.");
+  };
+  let pending = BROKER_RESTORE.lock().ok().and_then(|mut current| current.take(state, std::time::Instant::now()));
+  let Some(pending) = pending else {
+    return oauth_html_page(false, "This account sign-in expired or was already used. Open Settings and try again.");
+  };
+  let Some(code) = query.code.as_deref().filter(|code| !code.is_empty()) else {
+    return oauth_html_page(false, "Missing account sign-in code. Open Settings and try again.");
+  };
+  let api_base = option_env!("VITE_KN_API_SERVER").unwrap_or("https://api.knapsack.ai");
+  let Ok(client) = reqwest::Client::builder().timeout(std::time::Duration::from_secs(15))
+    .redirect(reqwest::redirect::Policy::none()).build() else {
+    return oauth_html_page(false, "Could not restore account sign-in. Try again.");
+  };
+  let Ok(sign_in) = exchange_knapsack_code(&client, api_base, code).await else {
+    return oauth_html_page(false, "Could not verify account sign-in. Try again.");
+  };
+  // Hold the state lock just across the synchronous fenced DB update, never
+  // across network I/O. The server-returned authenticated owner must match
+  // the pending account and JWT subject. No Scout or provider token changes.
+  let restored = BROKER_RESTORE.lock().map_err(|_| "Could not restore account sign-in.".to_string())
+    .and_then(|current| {
+      if !current.current(&pending) { return Err("This account sign-in is no longer current.".into()); }
+      crate::connections::utils::restore_existing_broker_session(
+        &pending.snapshot, &sign_in.email, &sign_in.refresh_token)
+    });
+  match restored {
+    Ok(()) => {
+      let _ = app_handle.emit_all("native-broker-restored", serde_json::json!({}));
+      oauth_html_page(true, "Knapsack account sign-in")
+    }
+    Err(message) => oauth_html_page(false, &message),
+  }
+}
+
 #[get("/api/auth/knapsack-callback")]
 pub async fn knapsack_auth_callback(
   app_handle: web::Data<tauri::AppHandle>,
