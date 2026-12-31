@@ -5,16 +5,78 @@ use std::time::Duration;
 use tokio::time::Instant;
 use tokio::sync::watch;
 
+// Emergency capture bound, NOT a meeting-end detector. Normal scheduled
+// overruns, silence and device switching must not end an ordinary meeting.
+pub(crate) const CAPTURE_SAFETY_LIMIT: Duration = Duration::from_secs(12 * 60 * 60);
+pub(crate) const CAPTURE_SAFETY_GRACE: Duration = Duration::from_secs(10 * 60);
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CaptureSafetyAction {
+  Wait,
+  Warn,
+  Stop,
+  Finished,
+}
+
+pub(crate) struct CaptureSafetyLease {
+  deadline: Instant,
+  warned: bool,
+  stopped: bool,
+}
+
+impl CaptureSafetyLease {
+  pub(crate) fn new(now: Instant) -> Self {
+    Self { deadline: now + CAPTURE_SAFETY_LIMIT, warned: false, stopped: false }
+  }
+
+  pub(crate) fn tick(&mut self, now: Instant) -> CaptureSafetyAction {
+    if self.stopped { return CaptureSafetyAction::Finished; }
+    if !self.warned && now >= self.deadline - CAPTURE_SAFETY_GRACE {
+      self.warned = true;
+      // If the process slept or the scheduler was suspended, allow the full
+      // grace period on resumption rather than silently cutting off the call.
+      self.deadline = self.deadline.max(now + CAPTURE_SAFETY_GRACE);
+      return CaptureSafetyAction::Warn;
+    }
+    if self.warned && now >= self.deadline {
+      self.stopped = true;
+      return CaptureSafetyAction::Stop;
+    }
+    CaptureSafetyAction::Wait
+  }
+
+  pub(crate) fn next_check(&self) -> Instant {
+    if self.warned { self.deadline } else { self.deadline - CAPTURE_SAFETY_GRACE }
+  }
+
+  pub(crate) fn warning_remaining(&self, now: Instant) -> Option<Duration> {
+    if self.warned && !self.stopped && now < self.deadline {
+      Some(self.deadline - now)
+    } else {
+      None
+    }
+  }
+
+  pub(crate) fn continue_recording(&mut self, now: Instant) -> bool {
+    if self.warning_remaining(now).is_none() { return false; }
+    self.deadline = now + CAPTURE_SAFETY_LIMIT;
+    self.warned = false;
+    true
+  }
+}
+
 pub struct CaptureGate {
   open: Mutex<bool>,
   running: Arc<AtomicBool>,
   stopped: watch::Sender<bool>,
+  generation: uuid::Uuid,
+  safety: Mutex<Option<CaptureSafetyLease>>,
 }
 pub struct Admission<'a> { _guard: MutexGuard<'a, bool> }
 impl CaptureGate {
   pub fn new() -> Self {
     let (stopped, _) = watch::channel(false);
-    Self { open: Mutex::new(true), running: Arc::new(AtomicBool::new(true)), stopped }
+    Self { open: Mutex::new(true), running: Arc::new(AtomicBool::new(true)), stopped, generation: uuid::Uuid::new_v4(), safety: Mutex::new(None) }
   }
   pub fn enter(&self) -> Option<Admission<'_>> {
     let guard = self.open.lock().unwrap();
@@ -28,6 +90,24 @@ impl CaptureGate {
     self.stopped.send_replace(true);
   }
   pub fn running(&self) -> Arc<AtomicBool> { self.running.clone() }
+  pub(crate) fn capture_id(&self) -> String { self.generation.to_string() }
+  pub(crate) fn arm_safety(&self, now: Instant) {
+    let mut lease = self.safety.lock().unwrap();
+    if lease.is_none() { *lease = Some(CaptureSafetyLease::new(now)); }
+  }
+  pub(crate) fn safety_tick(&self, now: Instant) -> Option<(CaptureSafetyAction, Instant)> {
+    let mut lease = self.safety.lock().unwrap();
+    let lease = lease.as_mut()?;
+    Some((lease.tick(now), lease.next_check()))
+  }
+  pub(crate) fn safety_warning_remaining(&self, now: Instant) -> Option<Duration> {
+    if !self.running.load(Ordering::Acquire) { return None; }
+    self.safety.lock().unwrap().as_ref()?.warning_remaining(now)
+  }
+  pub(crate) fn continue_safety(&self, now: Instant) -> bool {
+    if !self.running.load(Ordering::Acquire) { return false; }
+    self.safety.lock().unwrap().as_mut().is_some_and(|lease| lease.continue_recording(now))
+  }
   pub async fn closed(&self) {
     let mut stopped = self.stopped.subscribe();
     loop {

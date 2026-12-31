@@ -18,6 +18,7 @@ import {
   KN_API_MICROSOFT_ONE_DRIVE,
   KN_API_MICROSOFT_OUTLOOK,
   KN_API_MICROSOFT_PROFILE,
+  KN_SERVER_HOST,
 } from 'src/utils/constants'
 import { logError } from 'src/utils/errorHandling'
 import { BaseException } from 'src/utils/exceptions/base'
@@ -40,6 +41,8 @@ export type Connection = {
   calendarAccountEmail?: string
   /** The local Knapsack profile email that owns this connection. */
   ownerEmail?: string
+  /** The saved provider grant is retained; restore this account's broker sign-in. */
+  brokerSessionNeedsSignIn?: boolean
 }
 
 /** Record key used for a Google Calendar connection given its account email. */
@@ -97,7 +100,7 @@ export const getConnectedIdentityEmails = (
   .map(email => email.trim().toLowerCase())))
 
 export const isConnectionReadyToSync = (connection?: Connection) => {
-  return connection?.state && connection.state !== ConnectionStates.SYNCING
+  return connection?.state && connection.state !== ConnectionStates.SYNCING && !connection.brokerSessionNeedsSignIn
 }
 
 export enum ConnectionKeys {
@@ -259,6 +262,22 @@ export async function getConnections(
     })
     throw new Error('Could not retrieve user connections')
   }
+  // This/read-only endpoint returns per-owner sign-in expiry flags only.
+  // Keep inventory available if diagnostics are temporarily unavailable or
+  // the installed native binary predates the status route.
+  let ownersNeedingSignIn = new Set<string>()
+  try {
+    const status = await fetch(`${KN_SERVER_HOST}/api/clawd/service/native-broker-status`, {signal: options?.signal})
+    const body = await status.json()
+    if (status.ok && body?.success === true && Array.isArray(body.owners_needing_sign_in)) {
+      ownersNeedingSignIn = new Set(body.owners_needing_sign_in
+        .filter((owner: unknown): owner is string => typeof owner === 'string')
+        .map((owner: string) => owner))
+    }
+  } catch (error) {
+    if (options?.signal?.aborted) throw error
+    // Preserve existing persisted grant inventory.
+  }
   return data.connections.reduce(
     (
       acc: Record<string, Connection>,
@@ -298,6 +317,8 @@ export async function getConnections(
             : null,
           calendarAccountEmail,
           ownerEmail,
+          brokerSessionNeedsSignIn: multiAccountScopes.has(scope as ConnectionKeys) &&
+            ownersNeedingSignIn.has(calendarAccountEmail || ownerEmail),
         } as Connection,
       }
     },

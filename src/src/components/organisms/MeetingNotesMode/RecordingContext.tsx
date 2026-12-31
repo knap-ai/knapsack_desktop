@@ -42,8 +42,11 @@ export interface RecordingContextProps {
     meeting: Meeting | undefined,
     eventId?: number,
     onConfirmedStop?: () => void,
+    captureId?: string,
   ) => Promise<void>
   isAnyRecording: boolean
+  activeCaptureId?: string | null
+  captureSafetyWarning?: { captureId: string; seconds: number } | null
   pauseRecording: () => Promise<void>
   isPaused: boolean
   generateNotes: (
@@ -71,6 +74,8 @@ export const RecordingProvider: React.FC<RecordingProviderProps> = ({ children }
   const [loadingStates, setLoadingStates] = useState<Map<number, boolean>>(new Map())
   const [hasSynthesizedState, setHasSynthesizedState] = useState<Map<number, boolean>>(new Map())
   const [isAnyRecording, setIsAnyRecording] = useState(false)
+  const [activeCaptureId, setActiveCaptureId] = useState<string | null>(null)
+  const [captureSafetyWarning, setCaptureSafetyWarning] = useState<{ captureId: string; seconds: number } | null>(null)
   const [activeRecordingThreadId, setActiveRecordingThreadId] = useState<number | null>(null)
   const activeRecordingThreadIdRef = useRef<number | null>(null)
   const [isPaused, setIsPaused] = useState(false)
@@ -130,6 +135,12 @@ export const RecordingProvider: React.FC<RecordingProviderProps> = ({ children }
       checking = true
       try {
         const native = await isRecordingStatus()
+        if (!disposed && native) {
+          setActiveCaptureId(native.isRecording && native.captureId ? native.captureId : null)
+          const warning = native.isRecording && native.captureId && native.safetyWarningSeconds
+            ? { captureId: native.captureId, seconds: native.safetyWarningSeconds } : null
+          setCaptureSafetyWarning(previous => previous?.captureId === warning?.captureId && previous?.seconds === warning?.seconds ? previous : warning)
+        }
         if (!disposed && native && native.isRecording && native.threadId != null) {
           setIsRecording(native.threadId, true)
         } else if (
@@ -322,6 +333,7 @@ export const RecordingProvider: React.FC<RecordingProviderProps> = ({ children }
     meeting: Meeting | undefined,
     eventId?: number,
     onConfirmedStop?: () => void,
+    captureId?: string,
   ) => {
     setIsPaused(false)
     console.info(`[Recording] stopRecording threadId=${threadId} frontendState=${isRecording(threadId)}`)
@@ -330,7 +342,7 @@ export const RecordingProvider: React.FC<RecordingProviderProps> = ({ children }
     setLoadingState(threadId, true)
     let backendConfirmedStop = false
     try {
-      await stopRecord(threadId, saveTranscript, eventId)
+      await stopRecord(threadId, saveTranscript, eventId, captureId)
       console.info(`[Recording] stopRecord succeeded for threadId=${threadId}`)
       KNAnalytics.trackEvent('recording_stopped', { thread_id: threadId, save_transcript: saveTranscript })
       backendConfirmedStop = true
@@ -414,11 +426,13 @@ export const RecordingProvider: React.FC<RecordingProviderProps> = ({ children }
     startRecording,
     stopRecording,
     isAnyRecording,
+    activeCaptureId,
+    captureSafetyWarning,
     pauseRecording,
     isPaused,
     generateNotes,
     hasSynthesized,
-  }), [isRecording, setIsRecording, activeRecordingThreadId, startingRecordingThreadId, isLoadingNotes, startRecording, stopRecording, isAnyRecording, pauseRecording, isPaused, generateNotes, hasSynthesized])
+  }), [isRecording, setIsRecording, activeRecordingThreadId, startingRecordingThreadId, isLoadingNotes, startRecording, stopRecording, isAnyRecording, activeCaptureId, captureSafetyWarning, pauseRecording, isPaused, generateNotes, hasSynthesized])
 
   return (
     <RecordingContext.Provider value={contextValue}>

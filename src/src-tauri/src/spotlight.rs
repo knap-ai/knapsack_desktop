@@ -151,6 +151,17 @@ pub fn hide_recording_indicator(app_handle: AppHandle<Wry>) {
   }
 }
 
+/// Status-driven dismissal must not hide a replacement capture started
+/// between a renderer's idle observation and arrival of the hide command.
+#[tauri::command]
+pub fn hide_inactive_recording_indicator(app_handle: AppHandle<Wry>) {
+  let _lifecycle = crate::audio::audio::RECORDING_LIFECYCLE_LOCK.lock().unwrap();
+  if app_handle.state::<crate::RecordingState>().capture_is_active() { return; }
+  if let Some(window) = app_handle.get_window("recording-indicator") {
+    let _ = window.hide();
+  }
+}
+
 // TODO: do we still need these, if we're using an NSWindow instead of an NSPanel?
 #[tauri::command]
 pub fn set_window_level_bottom(app_handle: AppHandle<Wry>) {

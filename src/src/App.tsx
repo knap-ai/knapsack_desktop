@@ -390,6 +390,8 @@ function App() {
     startRecording,
     stopRecording,
     isAnyRecording,
+    activeCaptureId,
+    captureSafetyWarning,
     pauseRecording,
     isPaused,
     generateNotes,
@@ -1395,6 +1397,8 @@ function App() {
     startRecording,
     stopRecording,
     isAnyRecording,
+    activeCaptureId,
+    captureSafetyWarning,
     pauseRecording,
     isPaused,
     generateNotes,
@@ -1402,10 +1406,15 @@ function App() {
   }
 
   useEffect(() => {
-    const unlistenPromise = listen('meeting_ended', async () => {
+    const unlistenPromise = listen('meeting_ended', async (event: Event<{ captureId?: string }>) => {
       try {
+        // Only a generation-qualified native event may offer Stop.
+        const captureId = event.payload?.captureId
+        if (!captureId) return
+        const native = await isRecordingStatus()
+        if (!native || !native.isRecording || native.captureId !== captureId) return
         openNotificationWindow(
-          undefined,
+          captureId,
           [
             {
               buttonText: 'Stop recording',
@@ -1516,7 +1525,10 @@ function App() {
   }, [calendarCaptureItems])
 
   useEffect(() => {
-    const unlistenStop = listen('stop_recording', () => {
+    const unlistenStop = listen('stop_recording', async () => {
+      const status = await isRecordingStatus().catch(() => false as const)
+      // A queued Stop from an earlier generation cannot unsilence a newer call.
+      if (!status || status.isRecording || status.isStarting || status.isStopping) return
       if (activeQuietCaptureRef.current) ignoredMeetingCapturesRef.current.add(activeQuietCaptureRef.current)
       setMeetingQuietMode(false)
     })
@@ -1713,7 +1725,7 @@ function App() {
   const startMeetingNotificationRef = useRef<
     (meetingId: string | null, openUrl: boolean, startRecord: boolean) => Promise<void>
   >(() => Promise.resolve())
-  const stopMeetingNotificationRef = useRef<() => Promise<void>>(() => Promise.resolve())
+  const stopMeetingNotificationRef = useRef<(captureId: string | null) => Promise<void>>(() => Promise.resolve())
 
   const { LLMBar: llmBar } = useLLMBar(addToLLMQueue, setChatStream, feed, handleError, userEmail)
 
@@ -1736,14 +1748,26 @@ function App() {
     }
   }
 
+  const [continueRecordingPending, setContinueRecordingPending] = useState(false)
+  const keepRecording = async () => {
+    if (!captureSafetyWarning || continueRecordingPending) return
+    setContinueRecordingPending(true)
+    try {
+      await invoke('continue_recording', { captureId: captureSafetyWarning.captureId })
+    } catch {
+      handleErrorContact('The recording changed or the safety warning expired.')
+    } finally {
+      setContinueRecordingPending(false)
+    }
+  }
   const finishRecordingFlight = useRef(false)
   const [finishRecordingPending, setFinishRecordingPending] = useState(false)
   const finishActiveRecording = async () => {
-    if (!isAnyRecording || finishRecordingFlight.current) return
+    if (!isAnyRecording || !activeCaptureId || finishRecordingFlight.current) return
     finishRecordingFlight.current = true
     setFinishRecordingPending(true)
     try {
-      await invoke('emit_stop_events')
+      await invoke('emit_stop_events', { captureId: activeCaptureId })
     } catch {
       handleErrorContact('Could not stop recording. Try again from the active meeting.')
     } finally {
@@ -1753,10 +1777,14 @@ function App() {
   }
 
   // -- NOTIFICATION HANDLERS --
-  const stopMeetingNotification = async () => {
-    await invoke('emit_stop_events')
-    invoke('close_notification_window')
-    return
+  const stopMeetingNotification = async (captureId: string | null) => {
+    try {
+      if (captureId) await invoke('emit_stop_events', { captureId })
+    } catch {
+      handleErrorContact('The active recording changed. Open the meeting to stop it.')
+    } finally {
+      await invoke('close_notification_window')
+    }
   }
 
   const startMeetingNotification = async (
@@ -1810,8 +1838,8 @@ function App() {
   > = {
     meeting_start_notification_handler: async (meetingId: string | null) =>
       startMeetingNotificationRef.current(meetingId, true, true),
-    still_there_notification_handler: async (_meetingId: string | null) =>
-      stopMeetingNotificationRef.current(),
+    still_there_notification_handler: async (captureId: string | null) =>
+      stopMeetingNotificationRef.current(captureId),
     meeting_record_notification_handler: async (meetingId: string | null) =>
       startMeetingNotificationRef.current(meetingId, false, true),
     meeting_open_notification_handler: async (meetingId: string | null) =>
@@ -1936,8 +1964,14 @@ function App() {
       {isAnyRecording ? (
         <div className="meeting-capture-notice meeting-capture-notice--recording">
           <span className="meeting-capture-notice__dot" aria-hidden="true" />
-          <span role="status">{isPaused ? 'Recording paused' : 'Recording'}</span>
-          <button type="button" disabled={finishRecordingPending} aria-busy={finishRecordingPending}
+          <span role="status">{captureSafetyWarning
+            ? `Recording safety limit: stops in ${Math.ceil(captureSafetyWarning.seconds / 60)} min`
+            : isPaused ? 'Recording paused' : 'Recording'}</span>
+          {captureSafetyWarning && (
+            <button type="button" disabled={continueRecordingPending || finishRecordingPending}
+              onClick={() => void keepRecording()}>Keep recording</button>
+          )}
+          <button type="button" disabled={finishRecordingPending || !activeCaptureId} aria-busy={finishRecordingPending}
             onClick={() => void finishActiveRecording()}>
             <strong>{finishRecordingPending ? 'Stopping…' : 'Stop & generate notes'}</strong>
           </button>

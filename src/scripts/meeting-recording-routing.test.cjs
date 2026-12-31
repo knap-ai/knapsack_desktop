@@ -298,8 +298,8 @@ test('the recording status replaces the sidebar record action in both layouts, n
   assert.match(sidebar, /notetaker-sidebar__bottom"[\s\S]*?<HeaderRecording[^\n]+onOpenMeeting=\{onQuickNote\}/)
   assert.match(sidebar, /activeRecordingThreadId == null && <button/)
   assert.match(controls, /onClick=\{onOpenMeeting\}/)
-  assert.match(controls, /disabled=\{stopPending\}/)
-  assert.match(controls, /invoke\('emit_stop_events'\)/)
+  assert.match(controls, /disabled=\{stopPending \|\| !captureId\}/)
+  assert.match(controls, /invoke\('emit_stop_events', \{ captureId \}\)/)
 })
 
 test('external indicator is vertical in both the web view and native window', () => {
@@ -321,6 +321,35 @@ test('the mic meter belongs to the active-recording status', () => {
 test('active capture keeps a visible finish-and-generate action and uses the normal stop handoff', () => {
   const app = source('App.tsx')
   assert.match(app, /\{isAnyRecording \? \([\s\S]*?onClick=\{\(\) => void finishActiveRecording\(\)\}[\s\S]*?Stop & generate notes/)
-  assert.match(app, /const finishActiveRecording = async \(\) => \{[\s\S]*?if \(!isAnyRecording \|\| finishRecordingFlight\.current\) return[\s\S]*?await invoke\('emit_stop_events'\)/)
+  assert.match(app, /const finishActiveRecording = async \(\) => \{[\s\S]*?if \(!isAnyRecording \|\| !activeCaptureId \|\| finishRecordingFlight\.current\) return[\s\S]*?await invoke\('emit_stop_events', \{ captureId: activeCaptureId \}\)/)
   assert.doesNotMatch(app, /setTimeout\(\(\) => setMeetingCaptureNotice\(null\), 6500\)/)
+})
+
+test('native Stop events and renderer POST remain bound to the same capture generation', () => {
+  const native = source('../src-tauri/src/audio/audio.rs')
+  const notes = source('components/organisms/MeetingNotesMode/index.tsx')
+  const context = source('components/organisms/MeetingNotesMode/RecordingContext.tsx')
+  const api = source('api/recording.tsx')
+  assert.match(native, /"stop_recording", json!\(\{ "threadId": thread_id, "captureId": expected_gate.capture_id\(\) \}\)/)
+  assert.match(native, /resolve_bound_stop_gate\(&recording_state, data.thread_id, data.capture_id.as_deref\(\)\)/)
+  assert.match(native, /finalize_recording\(data, &recording_state, &app_handle, Some\(&gate\)\)/)
+  assert.match(notes, /statusDisable.captureId !== captureId/)
+  assert.match(notes, /requestStopRecording\('Automatic', captureId\)/)
+  assert.match(context, /stopRecord\(threadId, saveTranscript, eventId, captureId\)/)
+  assert.match(api, /capture_id: captureId/)
+})
+
+test('all Stop controls carry the displayed generation, never a freshly resolved replacement', () => {
+  const app = source('App.tsx')
+  const native = source('../src-tauri/src/audio/audio.rs')
+  const pill = source('components/molecules/RecordingIndicator/index.tsx')
+  const notes = source('components/organisms/MeetingNotesMode/index.tsx')
+  const spotlight = source('../src-tauri/src/spotlight.rs')
+  assert.match(app, /stopMeetingNotificationRef.current\(captureId\)/)
+  assert.match(app, /openNotificationWindow\(\s*captureId,/)
+  assert.match(notes, /const captureId = expectedCaptureId \|\| recordingHandlers.activeCaptureId/)
+  assert.match(native, /if gate.capture_id\(\) != capture_id/)
+  assert.match(pill, /invoke\('emit_stop_events', \{ captureId \}\)/)
+  assert.match(pill, /if \(!active\) await invoke\('hide_inactive_recording_indicator'\)/)
+  assert.match(spotlight, /fn hide_inactive_recording_indicator[\s\S]*?RECORDING_LIFECYCLE_LOCK.lock\(\)[\s\S]*?capture_is_active\(\) \{ return; \}/)
 })

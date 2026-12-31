@@ -1,5 +1,5 @@
 import { KNLocalStorage } from 'src/utils/KNLocalStorage'
-import { getProfileRevision } from 'src/utils/profileScope'
+import { getProfileRevision, PROFILE_CHANGED_EVENT } from 'src/utils/profileScope'
 import { KN_SERVER_HOST } from 'src/utils/constants'
 import type { SlackNotesBlock } from 'src/utils/slackMeetingNotes'
 
@@ -59,6 +59,100 @@ export type WarmSlackNotesSuggestion = {
   validatedAt: number
 }
 export const SLACK_SUGGESTION_TTL = 30_000
+const PICKER_TTL = 45_000
+const PICKER_DEADLINE = 25_000
+type PickerInventory = Awaited<ReturnType<typeof slackNotesWorkspaces>>
+type PickerChannels = Awaited<ReturnType<typeof slackNotesChannels>>
+type PickerEntry<T> = { promise: Promise<T>; validUntil: number; controller: AbortController }
+type PickerSession = {
+  email: string
+  revision: number
+  inventory?: PickerEntry<PickerInventory>
+  channels: Map<string, PickerEntry<PickerChannels>>
+}
+let pickerSession: PickerSession | undefined
+function resetPicker() {
+  const previous = pickerSession
+  pickerSession = undefined
+  previous?.inventory?.controller.abort()
+  previous?.channels.forEach(entry => entry.controller.abort())
+}
+if (typeof window !== 'undefined') window.addEventListener(PROFILE_CHANGED_EVENT, resetPicker)
+function sessionFor(email: string): PickerSession {
+  const revision = getProfileRevision()
+  if (pickerSession?.email === email && pickerSession.revision === revision) return pickerSession
+  resetPicker()
+  return pickerSession = { email, revision, channels: new Map() }
+}
+function currentPicker(session: PickerSession) {
+  return session === pickerSession && getProfileRevision() === session.revision
+}
+function startPickerRequest<T>(session: PickerSession, read: (signal: AbortSignal) => Promise<T>): PickerEntry<T> {
+  const controller = new AbortController()
+  const entry: PickerEntry<T> = {
+    controller, validUntil: Infinity,
+    promise: Promise.resolve().then(async () => {
+      const data = await read(controller.signal)
+      if (controller.signal.aborted || !currentPicker(session)) throw new Error('Knapsack account changed. Reopen sharing.')
+      entry.validUntil = Date.now() + PICKER_TTL
+      return data
+    }),
+  }
+  const timeout = setTimeout(() => controller.abort(), PICKER_DEADLINE)
+  void entry.promise.then(() => clearTimeout(timeout), () => {
+    clearTimeout(timeout)
+    entry.validUntil = 0
+  })
+  return entry
+}
+export function pickerSlackWorkspaces(email: string, retry = false): Promise<PickerInventory> {
+  const session = sessionFor(email)
+  const old = session.inventory
+  if (!retry && old && old.validUntil > Date.now()) return old.promise
+  old?.controller.abort()
+  if (retry) {
+    session.channels.forEach(entry => entry.controller.abort())
+    session.channels.clear()
+  }
+  const entry = startPickerRequest(session, async signal => {
+    const expectedOwner = await hashLocalKey(email)
+    if (signal.aborted || !currentPicker(session)) throw new Error('Knapsack account changed. Reopen sharing.')
+    const inventory = await slackNotesWorkspaces(signal)
+    if (inventory.owner !== expectedOwner) throw new Error('Knapsack account changed. Reopen sharing.')
+    return inventory
+  })
+  session.inventory = entry
+  return entry.promise
+}
+export function pickerSlackChannels(email: string, destination: Omit<SlackNotesDestination, 'channelId'>, retry = false): Promise<PickerChannels> {
+  const session = sessionFor(email)
+  const key = JSON.stringify([destination.owner, destination.accountId, destination.teamId])
+  const old = session.channels.get(key)
+  if (!retry && old && old.validUntil > Date.now()) return old.promise
+  old?.controller.abort()
+  const entry = startPickerRequest(session, async signal => {
+    if (destination.owner !== await hashLocalKey(email) || signal.aborted || !currentPicker(session)) {
+      throw new Error('Knapsack account changed. Reopen sharing.')
+    }
+    return slackNotesChannels(destination, signal)
+  })
+  session.channels.set(key, entry)
+  return entry.promise
+}
+/** Warm read-only choices before the user opens the picker, even without a previous send. */
+export async function preloadSlackPicker(email: string) {
+  const session = sessionFor(email)
+  const inventory = await pickerSlackWorkspaces(email)
+  if (!currentPicker(session)) return
+  const accounts = inventory.accounts.filter(w =>
+    !w.unavailable && !!w.accountId && !!w.teamId &&
+    inventory.accounts.filter(other => other.accountId === w.accountId).length === 1)
+  for (let i = 0; i < accounts.length && currentPicker(session); i += 2) {
+    await Promise.allSettled(accounts.slice(i, i + 2).map(workspace => pickerSlackChannels(email, {
+      owner: inventory.owner, accountId: workspace.accountId, teamId: workspace.teamId,
+    })))
+  }
+}
 const warmInflight = new Map<string, Promise<WarmSlackNotesSuggestion | undefined>>()
 export function slackSuggestionScope(threadId: number, email?: string, calendarEmail?: string) {
   return JSON.stringify([getProfileRevision(), threadId, email || '', calendarEmail?.trim().toLowerCase() || ''])
@@ -85,11 +179,11 @@ export function warmSlackSuggestion(threadId: number, email?: string, calendarEm
     const abort = new AbortController()
     const timer = setTimeout(() => abort.abort(), 15_000)
     try {
-      const inventory = await slackNotesWorkspaces(abort.signal)
+      const inventory = await pickerSlackWorkspaces(email)
       if (abort.signal.aborted || !current() || inventory.owner !== expectedOwner) return
       const matches = inventory.accounts.filter(w => w.accountId === hint.accountId)
       if (matches.length !== 1 || matches[0].unavailable || matches[0].teamId !== hint.teamId) return
-      const listed = await slackNotesChannels({ owner: hint.owner, accountId: hint.accountId, teamId: hint.teamId }, abort.signal)
+      const listed = await pickerSlackChannels(email, { owner: hint.owner, accountId: hint.accountId, teamId: hint.teamId })
       if (abort.signal.aborted || !current()) return
       const channel = listed.channels.find(channel => channel.id === hint.channelId)
       if (channel) return { scope, destination: hint, workspace: matches[0], channel, inventory, listed, validatedAt: Date.now() }

@@ -2,6 +2,16 @@
 
 Knapsack is the safe, simple and open-source way to run [OpenClaw](https://github.com/moltbot/moltbot) (née Moltbot née Clawdbot) on your Mac or Windows PC.
 
+## Download
+
+You don't need to install developer tools or build from source.
+
+- **[Start in Knapsack Studio (no download)](https://studio.knapsack.ai/)** — use Knapsack in your browser.
+- **[Download for macOS (universal)](https://github.com/knap-ai/knapsack_desktop/releases/latest#assets)** — choose `Knapsack_*_universal.dmg` for Apple silicon or Intel Macs.
+- **[Download for Windows (x64)](https://github.com/knap-ai/knapsack_desktop/releases/latest#assets)** — choose `Knapsack_*_x64-setup.exe` (or the `Knapsack_*_x64_en-US.msi` installer). Windows SmartScreen may warn about a newly signed build before it has established a reputation. Only install from the official release and verify the publisher if prompted.
+
+The desktop downloads link to the latest published stable release; expand **Assets** to find your installer (the `*` represents the release version). Prebuilt installers are currently available for macOS and Windows x64 only.
+
 OpenClaw is a powerful AI agent platform with browser automation, multi-channel messaging, file access, and code execution -- but running it raw means configuring tokens, locking down network bindings, managing process lifecycles, and getting file permissions right. Miss any of those and you have an agent with broad system access listening on all interfaces.
 
 Knapsack wraps OpenClaw in a Tauri desktop app that handles all of that for you:
@@ -44,7 +54,7 @@ On top of that safe OpenClaw foundation, Knapsack adds a productivity layer:
 | Auth | Google OAuth2, Microsoft OAuth2 |
 | Platforms | macOS (universal: arm64 + x86_64), Windows (x64) |
 
-## Getting Started
+## Build from source / Contributing
 
 **1. Install prerequisites**
 
@@ -127,15 +137,17 @@ See `.env.example` for details and links to where you create each credential. Th
 
 ## Authentication Modes
 
+See [Desktop privacy and data retention](PRIVACY.md) for mode-specific data flows, retention limits and self-hosting caveats.
+
 Knapsack supports two authentication modes:
 
 ### Default Mode (knap.ai)
 
 By default, Knapsack uses the Knapsack API to handle OAuth token exchange. This is the simplest setup and is used by the official DMG releases. No additional configuration is required beyond setting `VITE_KN_API_SERVER=https://api.knapsack.ai`.
 
-### Self-Hosted Mode
+### Direct Google OAuth (source build)
 
-For fully self-hosted deployments that don't depend on knap.ai, you can configure Knapsack to exchange OAuth tokens directly with Google:
+You can configure Knapsack to attempt direct Google OAuth token exchange with your own credentials. This alone does not make the app fully self-hosted:
 
 1. Create a Google Cloud project at https://console.cloud.google.com
 2. Enable the Gmail, Google Drive, and Google Calendar APIs
@@ -148,7 +160,7 @@ For fully self-hosted deployments that don't depend on knap.ai, you can configur
    export GOOGLE_CLIENT_SECRET=your-client-secret
    ```
 
-When `GOOGLE_CLIENT_SECRET` is set at runtime, Knapsack will exchange OAuth codes directly with Google's token endpoint instead of routing through knap.ai.
+When `GOOGLE_CLIENT_SECRET` is set at runtime, Knapsack attempts direct Google code exchange and refresh. On certain errors it falls back to the configured backend. Microsoft OAuth still requires the backend. See [self-hosting limitations](PRIVACY.md#own-oauth-credentials--self-hosting).
 
 ## Project Structure
 

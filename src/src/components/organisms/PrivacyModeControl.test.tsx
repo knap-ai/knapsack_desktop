@@ -100,6 +100,7 @@ it('keeps Groq confirmation required and sends the same explicit approved route'
     provider: 'groq',
     key: '',
     model: 'openai/gpt-oss-120b',
+    inference_only: true,
   })
   await waitFor(() => expect(mocks.status.provider_selection).toBe('groq'))
 })

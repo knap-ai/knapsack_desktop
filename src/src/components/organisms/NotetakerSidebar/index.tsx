@@ -45,6 +45,7 @@ interface NotetakerSidebarProps {
   recordingActionPending?: boolean
   recordingActionFailed?: boolean
   activeRecordingThreadId?: number | null
+  activeCaptureId?: string | null
   recordingPaused?: boolean
   isAnyRecording?: boolean
   onConnectCalendar: () => void
@@ -255,6 +256,7 @@ function NotetakerSidebar({
   recordingActionPending = false,
   recordingActionFailed = false,
   activeRecordingThreadId,
+  activeCaptureId,
   recordingPaused = false,
   onConnectCalendar,
   onMeetingSelect,
@@ -598,7 +600,7 @@ function NotetakerSidebar({
         </button>
         <div className="notetaker-sidebar__icon-bottom">
           {activeRecordingThreadId != null ? (
-            <HeaderRecording key={activeRecordingThreadId} compact isPaused={recordingPaused} onOpenMeeting={onQuickNote} />
+            <HeaderRecording key={activeCaptureId || activeRecordingThreadId} captureId={activeCaptureId} compact isPaused={recordingPaused} onOpenMeeting={onQuickNote} />
           ) : <button className="notetaker-sidebar__icon-btn notetaker-sidebar__record-action" onClick={onQuickNote} title={recordingActionLabel} aria-label={recordingActionLabel}
             disabled={recordingActionPending}
             aria-busy={recordingActionPending}>
@@ -1359,7 +1361,7 @@ function NotetakerSidebar({
           <p className="px-2 text-xs" role="status">Recording didn’t start. Check your microphone and retry.</p>
         )}
         {activeRecordingThreadId != null && (
-          <HeaderRecording key={activeRecordingThreadId} isPaused={recordingPaused} onOpenMeeting={onQuickNote} />
+          <HeaderRecording key={activeCaptureId || activeRecordingThreadId} captureId={activeCaptureId} isPaused={recordingPaused} onOpenMeeting={onQuickNote} />
         )}
         <div className="notetaker-sidebar__bottom-actions">
           {activeRecordingThreadId == null && <button
