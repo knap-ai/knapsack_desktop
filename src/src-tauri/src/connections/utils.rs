@@ -105,6 +105,8 @@ enum BrokerRefreshError {
   Temporary,
   #[error("Knapsack account refresh returned an unexpected response.")]
   InvalidResponse,
+  #[error("Knapsack account sign-in changed while refreshing. Retry using the current account session.")]
+  SessionChanged,
 }
 
 fn broker_claims_match(token: &str, email: &str, kind: &str) -> bool {
@@ -116,7 +118,7 @@ fn broker_claims_match(token: &str, email: &str, kind: &str) -> bool {
   let Ok(raw) = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')) else { return false; };
   let Ok(claims) = serde_json::from_slice::<Value>(&raw) else { return false; };
   claims.get("sub").and_then(Value::as_str)
-    .is_some_and(|owner| owner.trim().eq_ignore_ascii_case(email.trim()))
+    .is_some_and(|owner| owner == email)
     && claims.get("type").and_then(Value::as_str) == Some(kind)
     && claims.get("exp").and_then(Value::as_u64).is_some()
     && !crate::clawd::browser::knapsack_token_is_expired(token)
@@ -150,7 +152,7 @@ fn broker_rejected(token: &str) -> bool {
 
 fn studio_refresh_for_owner(email: &str, token_file: &Value) -> Option<String> {
   let owner = token_file.get("knapsack_email")?.as_str()?;
-  if !owner.trim().eq_ignore_ascii_case(email.trim()) { return None; }
+  if owner != email { return None; }
   let token = token_file.get("knapsack_refresh_token")?.as_str()?;
   // The provider dropdown can change the displayed email without changing the
   // credential. Never trust that email alone: check the JWT subject and type.
@@ -168,19 +170,29 @@ fn current_studio_refresh(email: &str) -> Option<String> {
 pub(crate) struct BrokerSessionSnapshot {
   owner: String,
   row_id: u64,
+  user_id: u64,
+  previous_token: String,
   previous_refresh: Option<String>,
 }
 
 #[cfg(test)]
 pub(crate) fn synthetic_broker_snapshot() -> BrokerSessionSnapshot {
-  BrokerSessionSnapshot {owner:"owner@example.test".into(),row_id:42,previous_refresh:None}
+  BrokerSessionSnapshot {owner:"owner@example.test".into(),row_id:42,user_id:1,previous_token:"synthetic".into(),previous_refresh:None}
 }
 
 pub(crate) fn broker_session_snapshot(email: &str) -> Option<BrokerSessionSnapshot> {
+  // An email string is not an equivalence proof. The backend resolves user
+  // identities by the exact address; fail closed on case or whitespace variants.
+  let owner = User::find_by_email(email.to_string()).ok()?;
+  if owner.email != email { return None; }
   let row = get_knapsack_api_connection(email.to_string()).ok()?;
+  let user_id = owner.id?;
+  if row.user_id != user_id { return None; }
   Some(BrokerSessionSnapshot {
     owner: email.to_string(),
     row_id: row.id?,
+    user_id,
+    previous_token: row.token,
     previous_refresh: row.refresh_token,
   })
 }
@@ -203,20 +215,55 @@ fn restore_broker_row(
   verified_email: &str,
   refresh: &str,
 ) -> Result<(), String> {
-  if !snapshot.owner.trim().eq_ignore_ascii_case(verified_email.trim())
+  if snapshot.owner != verified_email
     || !broker_claims_match(refresh, &snapshot.owner, "refresh") {
     return Err("The sign-in did not match the requested Knapsack account.".into());
   }
   let changed = conn.execute(
     "UPDATE user_connections SET token = ?1, refresh_token = ?1
-     WHERE id = ?2 AND refresh_token IS ?3 AND connection_id IN
-       (SELECT id FROM connections WHERE scope = ?4)
-     AND user_id IN (SELECT id FROM users WHERE email = ?5)",
-    params![refresh, snapshot.row_id, snapshot.previous_refresh.as_deref(),
-      KNAPSACK_ACCESS_KEY, snapshot.owner.as_str()],
+     WHERE id = ?2 AND token = ?3 AND refresh_token IS ?4 AND user_id = ?5
+     AND connection_id IN (SELECT id FROM connections WHERE scope = ?6)
+     AND user_id IN (SELECT id FROM users WHERE email COLLATE BINARY = ?7)",
+    params![refresh, snapshot.row_id, snapshot.previous_token.as_str(),
+      snapshot.previous_refresh.as_deref(), snapshot.user_id, KNAPSACK_ACCESS_KEY, snapshot.owner.as_str()],
   ).map_err(|_| "Could not save the restored Knapsack account sign-in.".to_string())?;
   if changed != 1 {
     return Err("This Knapsack account changed while restoring sign-in. Try again.".into());
+  }
+  Ok(())
+}
+
+fn broker_snapshot_is_current(conn: &rusqlite::Connection, snapshot: &BrokerSessionSnapshot) -> bool {
+  conn.query_row(
+    "SELECT EXISTS(SELECT 1 FROM user_connections
+     WHERE id = ?1 AND token = ?2 AND refresh_token IS ?3 AND user_id = ?4
+     AND connection_id IN (SELECT id FROM connections WHERE scope = ?5)
+     AND user_id IN (SELECT id FROM users WHERE email COLLATE BINARY = ?6))",
+    params![snapshot.row_id, snapshot.previous_token.as_str(),
+      snapshot.previous_refresh.as_deref(), snapshot.user_id, KNAPSACK_ACCESS_KEY, snapshot.owner.as_str()],
+    |row| row.get::<_, bool>(0),
+  ).unwrap_or(false)
+}
+
+fn finish_implicit_broker_refresh(
+  conn: &rusqlite::Connection,
+  snapshot: &BrokerSessionSnapshot,
+  email: &str,
+  refresh: &str,
+  studio_candidate_current: bool,
+) -> Result<(), BrokerRefreshError> {
+  if snapshot.owner != email || !broker_snapshot_is_current(conn, snapshot) {
+    return Err(BrokerRefreshError::SessionChanged);
+  }
+  if snapshot.previous_refresh.as_deref() != Some(refresh) {
+    if !studio_candidate_current {
+      return Err(BrokerRefreshError::SessionChanged);
+    }
+    // A verified alternate credential is usable only if the exact existing
+    // broker row can be updated. A failed CAS is a revoked/stale operation,
+    // never a reason to return its access token anyway.
+    restore_broker_row(conn, snapshot, email, refresh)
+      .map_err(|_| BrokerRefreshError::SessionChanged)?;
   }
   Ok(())
 }
@@ -304,14 +351,25 @@ pub async fn get_api_access_token(
     implicit_broker_candidates(email, row)
   };
   for refresh in candidates {
+    if let Some(snapshot) = snapshot.as_ref() {
+      if !broker_snapshot_is_current(&get_db_conn(), snapshot) {
+        return Err(Box::new(BrokerRefreshError::SessionChanged));
+      }
+      if snapshot.previous_refresh.as_deref() != Some(refresh.as_str())
+        && current_studio_refresh(email).as_deref() != Some(refresh.as_str()) {
+        return Err(Box::new(BrokerRefreshError::SessionChanged));
+      }
+    }
     match exchange_broker_refresh(email, &refresh, &client, api_server).await {
       Ok(access) => {
         if let Some(snapshot) = snapshot.as_ref() {
-          if snapshot.previous_refresh.as_deref() != Some(refresh.as_str()) {
-            // Verified same-owner Studio session: repair the old broker row
-            // for subsequent launches. A raced update is left untouched.
-            let _ = restore_existing_broker_session(snapshot, email, &refresh);
-          }
+          let studio_candidate_current = current_studio_refresh(email)
+            .as_deref() == Some(refresh.as_str());
+          // Revalidate the exact owner/row/token on every implicit path after
+          // the network await. Never return an access token from a session that
+          // was removed, replaced or changed while the exchange was pending.
+          finish_implicit_broker_refresh(
+            &get_db_conn(), snapshot, email, &refresh, studio_candidate_current)?;
         }
         return Ok(access);
       }
@@ -336,9 +394,15 @@ mod broker_refresh_tests {
   #[test]
   fn studio_candidate_matches_both_owner_fields_and_type() {
     let valid = jwt("owner@example.test", "refresh", u64::MAX);
-    let value = json!({"knapsack_email":"Owner@example.test","knapsack_refresh_token":valid});
+    let value = json!({"knapsack_email":"owner@example.test","knapsack_refresh_token":valid});
     assert!(studio_refresh_for_owner("owner@example.test", &value).is_some());
     assert!(studio_refresh_for_owner("other@example.test", &value).is_none());
+    assert!(studio_refresh_for_owner("Owner@example.test", &value).is_none());
+    assert!(studio_refresh_for_owner("owner@example.test ", &value).is_none());
+    let case_mismatch = json!({"knapsack_email":"Owner@example.test","knapsack_refresh_token":jwt("owner@example.test","refresh",u64::MAX)});
+    assert!(studio_refresh_for_owner("owner@example.test", &case_mismatch).is_none());
+    let case_subject = json!({"knapsack_email":"owner@example.test","knapsack_refresh_token":jwt("Owner@example.test","refresh",u64::MAX)});
+    assert!(studio_refresh_for_owner("owner@example.test", &case_subject).is_none());
     let mislabeled = json!({"knapsack_email":"owner@example.test",
       "knapsack_refresh_token":jwt("other@example.test","refresh",u64::MAX)});
     assert!(studio_refresh_for_owner("owner@example.test", &mislabeled).is_none());
@@ -351,6 +415,20 @@ mod broker_refresh_tests {
   fn expired_and_malformed_sessions_fail_closed() {
     assert!(!broker_claims_match(&jwt("owner@example.test","refresh",1),"owner@example.test","refresh"));
     assert!(!broker_claims_match("invalid", "owner@example.test","refresh"));
+  }
+
+  #[test]
+  fn broker_errors_never_signal_google_or_microsoft_provider_revocation() {
+    // Both existing provider refresh paths delete saved grants only on these
+    // strings; a first-party error must not be confused with provider rejection.
+    for reason in [BrokerRefreshError::SignInRequired, BrokerRefreshError::Temporary,
+      BrokerRefreshError::InvalidResponse, BrokerRefreshError::SessionChanged] {
+      let message = reason.to_string();
+      assert!(!message.contains("Invalid refresh token"));
+      assert!(!message.contains("invalid_grant"));
+      assert!(!message.contains("401 Unauthorized"));
+      assert!(!message.contains("400 Bad Request"));
+    }
   }
 
   #[test]
@@ -376,18 +454,29 @@ mod broker_refresh_tests {
         (1,1,1,'old-broker','old-broker'), (2,2,1,'other-broker','other-broker'),
         (3,1,2,'provider-grant','provider-grant');").unwrap();
     let snapshot = BrokerSessionSnapshot {owner:"owner@example.test".into(),
-      row_id:1, previous_refresh:Some("old-broker".into())};
+      row_id:1,user_id:1,previous_token:"old-broker".into(), previous_refresh:Some("old-broker".into())};
     let valid = jwt("owner@example.test","refresh",u64::MAX);
     assert!(restore_broker_row(&db, &snapshot, "other@example.test", &valid).is_err());
+    assert!(restore_broker_row(&db, &snapshot, "Owner@example.test", &valid).is_err());
+    assert!(restore_broker_row(&db, &snapshot, "owner@example.test ", &valid).is_err());
+    assert!(broker_snapshot_is_current(&db, &snapshot));
+    assert!(finish_implicit_broker_refresh(&db, &snapshot, "owner@example.test", "old-broker", false).is_ok());
+    assert!(matches!(finish_implicit_broker_refresh(&db, &snapshot, "owner@example.test", &valid, false),Err(BrokerRefreshError::SessionChanged)));
     assert!(restore_broker_row(&db, &snapshot, "owner@example.test",
       &jwt("other@example.test","refresh",u64::MAX)).is_err());
-    restore_broker_row(&db, &snapshot, "owner@example.test", &valid).unwrap();
+    finish_implicit_broker_refresh(&db, &snapshot, "owner@example.test", &valid, true).unwrap();
     assert!(restore_broker_row(&db, &snapshot, "owner@example.test", &valid).is_err());
+    assert!(!broker_snapshot_is_current(&db, &snapshot));
+    assert!(matches!(finish_implicit_broker_refresh(&db, &snapshot, "owner@example.test", "old-broker", false),Err(BrokerRefreshError::SessionChanged)));
+    assert!(matches!(finish_implicit_broker_refresh(&db, &snapshot, "owner@example.test", &valid, true),Err(BrokerRefreshError::SessionChanged)));
     let row = |id: u64| db.query_row("SELECT token FROM user_connections WHERE id=?1",
         [id], |row| row.get::<_, String>(0)).unwrap();
     assert_eq!(row(1), valid);
     assert_eq!(row(2), "other-broker");
     assert_eq!(row(3), "provider-grant");
+    let current = BrokerSessionSnapshot {owner:"owner@example.test".into(),row_id:1,user_id:1,previous_token:valid.clone(),previous_refresh:Some(valid.clone())};
+    db.execute("DELETE FROM user_connections WHERE id=1",[]).unwrap();
+    assert!(matches!(finish_implicit_broker_refresh(&db,&current,"owner@example.test",&valid,false),Err(BrokerRefreshError::SessionChanged)));
   }
 
   async fn mock_refresh_server(responses: Vec<(u16, String)>) -> (String, tokio::task::JoinHandle<usize>) {
