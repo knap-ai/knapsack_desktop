@@ -60,6 +60,7 @@ import { Dialog } from 'src/components/molecules/Dialog'
 import HeartbeatSettings from 'src/components/organisms/HeartbeatSettings'
 
 import { invoke } from '@tauri-apps/api/tauri'
+import { listen } from '@tauri-apps/api/event'
 import { open as openExternalUrl } from '@tauri-apps/api/shell'
 
 import styles from './styles.module.scss'
@@ -747,6 +748,8 @@ export const SettingsDialog = ({
   const [googleOauthBusy, setGoogleOauthBusy] = useState(false)
   const [googleOauthMessage, setGoogleOauthMessage] = useState('')
   const [googleOauthError, setGoogleOauthError] = useState(false)
+  const [brokerRestoreBusy, setBrokerRestoreBusy] = useState<string | null>(null)
+  const [brokerRestoreMessage, setBrokerRestoreMessage] = useState('')
   const isMacPlatform = navigator.platform?.includes('Mac')
   const isWindowsPlatform = navigator.platform?.includes('Win')
   const showKeepAwakePowerControls = isMacPlatform || isWindowsPlatform
@@ -840,6 +843,45 @@ export const SettingsDialog = ({
       throw error
     }
   }, [googlePrimaryEmail])
+
+  const restoreBrokerSignIn = useCallback(async (owner: string) => {
+    if (brokerRestoreBusy) return
+    setBrokerRestoreBusy(owner)
+    setBrokerRestoreMessage('')
+    try {
+      const res = await fetch(`${KN_SERVER_HOST}/api/clawd/service/restore-broker-session`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({owner_email: owner}),
+      })
+      const body = await res.json()
+      if (!res.ok || !body?.success || typeof body.state !== 'string') {
+        throw new Error(body?.message || 'Could not start account sign-in.')
+      }
+      const url = new URL('/desktop-connect', import.meta.env.VITE_KN_STUDIO_SERVER || 'https://studio.knapsack.ai')
+      if (url.protocol !== 'https:') throw new Error('Secure sign-in is unavailable.')
+      url.searchParams.set('callback', `${KN_SERVER_HOST}/api/auth/knapsack-broker-callback/${encodeURIComponent(body.state)}`)
+      await openExternalUrl(url.toString())
+      setBrokerRestoreMessage(`In your browser, sign in to Studio as ${owner}. If it opens a different account, switch there and try Restore sign-in again. Your Google connections and Scout account will stay unchanged.`)
+    } catch (error) {
+      setBrokerRestoreMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBrokerRestoreBusy(null)
+    }
+  }, [brokerRestoreBusy])
+
+  useEffect(() => {
+    if (!isOpen) return
+    const refreshAfterRestore = () => {
+      void loadSettingsConnections().catch(() => {})
+      if (googlePrimaryEmail) {
+        void Promise.resolve(fetchConnections(googlePrimaryEmail)).catch(() => {})
+      }
+      setBrokerRestoreMessage('Knapsack sign-in restored. Authorizations are unchanged; the next data refresh will verify access.')
+    }
+    const unlisten = listen('native-broker-restored', refreshAfterRestore)
+    return () => { void unlisten.then(dispose => dispose()) }
+  }, [isOpen, loadSettingsConnections, googlePrimaryEmail, fetchConnections])
 
   const loadSlackOauthAccounts = useCallback(async () => {
     try {
@@ -2328,12 +2370,26 @@ export const SettingsDialog = ({
                   {googleConnectPresentation.buttonLabel}
                 </button>
               </div>
+              {brokerRestoreMessage && <div role="status" className="text-xs text-gray-600">{brokerRestoreMessage}</div>}
               {googleAccounts.map(account => (
                 <div
                   className="flex flex-col gap-1 py-2 pl-3"
                   key={`google-account-${account.accountEmail}`}
                 >
                   <Typography weight={TypographyWeight.medium}>{account.accountEmail}</Typography>
+                  {account.services.some(({grants}) => grants.some(grant => grant.brokerSessionNeedsSignIn)) && (
+                    <div className="flex justify-between items-center gap-2 text-xs">
+                      <span className="text-amber-700">Knapsack sign-in expired; Google authorizations are saved.</span>
+                      <button type="button" className={styles.link} disabled={brokerRestoreBusy !== null}
+                        onClick={() => {
+                          const grant = account.services.flatMap(service => service.grants).find(grant => grant.brokerSessionNeedsSignIn)
+                          const owner = grant?.calendarAccountEmail || grant?.ownerEmail || account.accountEmail
+                          void restoreBrokerSignIn(owner)
+                        }}>
+                        Restore sign-in
+                      </button>
+                    </div>
+                  )}
                   <div className="flex flex-col gap-1">
                     {account.services.map(({ service, grants }) => (
                       <div key={service} className="flex flex-col gap-1 pl-3">
@@ -2344,7 +2400,7 @@ export const SettingsDialog = ({
                               <span>{normalizeConnectionEmail(connection.ownerEmail) === normalizeConnectionEmail(googlePrimaryEmail)
                                 ? 'Current Knapsack profile'
                                 : `Knapsack profile: ${connection.ownerEmail || 'unknown'}`}</span>
-                              {(liveConnectionStateById.get(connection.id) ?? connection.state) === ConnectionStates.FAILED &&
+                              {!connection.brokerSessionNeedsSignIn && (liveConnectionStateById.get(connection.id) ?? connection.state) === ConnectionStates.FAILED &&
                                 <span className="text-red-600">Needs reconnect — no new data is being read</span>}
                             </div>
                             <ConnectionGrantRemove connection={connection} service={service}

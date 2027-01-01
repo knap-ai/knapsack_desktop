@@ -1,5 +1,5 @@
 use actix_cors::Cors;
-use actix_web::middleware::Logger;
+use actix_web::middleware::{DefaultHeaders, Logger};
 use actix_web::web::Data;
 use core::time::Duration;
 
@@ -44,6 +44,25 @@ use crate::workspaces::api as workspace_api;
 use crate::ConnectionsData;
 use crate::RecordingState;
 use sysinfo::System;
+
+// Local API requests may carry OAuth one-shot codes or callback state in
+// arbitrary URI segments. Log registered route patterns only (never the raw
+// target, query, params, Referer, request headers or bodies). Unmatched or
+// malformed paths receive a fixed label, including malformed callbacks.
+fn safe_route_for_log(request: &actix_web::HttpRequest) -> String {
+  format!("{} {}", request.method(), request.match_pattern().unwrap_or_else(|| "<unmatched>".into()))
+}
+
+fn private_api_logger() -> Logger {
+  Logger::new("%a \"%{safe_route}xo\" %s %b %T")
+    .custom_response_replace("safe_route", |response| safe_route_for_log(response.request()))
+}
+
+fn private_api_headers() -> DefaultHeaders {
+  DefaultHeaders::new()
+    .add(("Cache-Control", "no-store"))
+    .add(("Referrer-Policy", "no-referrer"))
+}
 
 #[get("/")]
 async fn ping() -> impl Responder {
@@ -253,7 +272,8 @@ pub async fn start_server<'a>(
       App::new()
         .app_data(Data::new(mobile_app_handle.clone()))
         .wrap(ApiAuth::mobile(mobile_api_token_for_server.clone()))
-        .wrap(Logger::default())
+        .wrap(private_api_logger())
+        .wrap(private_api_headers())
         .service(ping)
         .service(api::mobile::create_mobile_meeting)
         .service(api::mobile::list_mobile_meetings)
@@ -350,7 +370,8 @@ pub async fn start_server<'a>(
       .app_data(dev_mode_state.clone())
       .wrap(ApiAuth::desktop(desktop_api_token.clone()))
       .wrap(cors)
-      .wrap(Logger::default())
+      .wrap(private_api_logger())
+      .wrap(private_api_headers())
       .service(synthetic_qa_ready)
       .service(llm_complete)
       .service(stop_llm_execution)
@@ -508,6 +529,9 @@ pub async fn start_server<'a>(
       .service(clawd::service::start_oauth_login)
       .service(clawd::service::oauth_callback)
       .service(clawd::service::knapsack_auth_callback)
+      .service(clawd::service::native_broker_status)
+      .service(clawd::service::restore_broker_session_start)
+      .service(clawd::service::restore_broker_session_callback)
       .service(clawd::service::knapsack_disconnect)
       .service(clawd::service::studio_connections)
       .service(clawd::service::meeting_brief_slack_search)
@@ -762,5 +786,41 @@ mod synthetic_qa_port_tests {
     assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
     assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
     drop(foreign);
+  }
+}
+
+#[cfg(test)]
+mod private_route_log_tests {
+  use super::*;
+  use actix_web::{test, web, HttpRequest};
+
+  async fn echo_safe_route(request: HttpRequest) -> HttpResponse {
+    HttpResponse::Ok().body(safe_route_for_log(&request))
+  }
+
+  #[actix_web::test]
+  async fn callback_log_label_and_headers_never_expose_raw_target() {
+    let app = test::init_service(App::new()
+      .wrap(private_api_logger())
+      .wrap(private_api_headers())
+      .route("/api/auth/knapsack-broker-callback/{state}", web::get().to(echo_safe_route))
+      .default_service(web::to(echo_safe_route))).await;
+    for (uri, expected) in [
+      ("/api/auth/knapsack-broker-callback/synthetic-secret-state?code=synthetic-one-shot",
+      "GET /api/auth/knapsack-broker-callback/{state}"),
+      ("/api/auth/knapsack-broker-callback/synthetic-secret-state/extra?code=synthetic-one-shot",
+      "GET <unmatched>"),
+      ("/unknown?code=synthetic-one-shot", "GET <unmatched>"),
+    ] {
+      let request = test::TestRequest::get().uri(uri)
+        .insert_header(("Referer", "http://localhost/synthetic-referrer-secret")).to_request();
+      let response = test::call_service(&app, request).await;
+      assert_eq!(response.headers().get("Cache-Control").unwrap().to_str().unwrap(), "no-store");
+      assert_eq!(response.headers().get("Referrer-Policy").unwrap().to_str().unwrap(), "no-referrer");
+      let body = test::read_body(response).await;
+      assert_eq!(body.as_ref(), expected.as_bytes());
+      assert!(!String::from_utf8_lossy(&body).contains("synthetic-secret"));
+      assert!(!String::from_utf8_lossy(&body).contains("synthetic-one-shot"));
+    }
   }
 }

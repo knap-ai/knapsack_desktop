@@ -108,7 +108,7 @@ export const useConnections = (initialState: Record<string, Connection> = {}) =>
       // calendar connections).  We must iterate by record key — not by the
       // connection.key field — so multiple calendar accounts are preserved.
       for (const [recordKey, connection] of Object.entries(cloudConnections)) {
-        const { id, key, state, lastSynced, syncedSince, calendarAccountEmail, ownerEmail } = connection
+        const { id, key, state, lastSynced, syncedSince, calendarAccountEmail, ownerEmail, brokerSessionNeedsSignIn } = connection
 
         discoveredConnections[recordKey] = {
           id,
@@ -116,6 +116,7 @@ export const useConnections = (initialState: Record<string, Connection> = {}) =>
           state,
           calendarAccountEmail,
           ownerEmail,
+          brokerSessionNeedsSignIn,
         }
 
         if (lastSynced != null) {

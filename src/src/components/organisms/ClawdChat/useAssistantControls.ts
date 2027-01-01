@@ -46,3 +46,26 @@ export function useAssistantControls(
     }
   }, [open, panel, trigger])
 }
+
+/**
+ * Autofocus on foreground activation, unless an intervening interaction
+ * already owns focus. In WebKit the scheduled frame may run after the user
+ * opens Scout options; focusing the composer then dismisses the menu through
+ * its deliberate outside-focus handler. Do not steal that focus.
+ */
+export function scheduleForegroundComposerFocus(input: RefObject<HTMLTextAreaElement>) {
+  const composerAtSchedule = input.current
+  const focusedAtSchedule = document.activeElement
+  const frame = requestAnimationFrame(() => {
+    const composer = input.current
+    if (!composer?.isConnected || composer !== composerAtSchedule) return
+    const focused = document.activeElement
+    const hasMeaningfulFocus = focused && focused !== document.body && focused !== document.documentElement
+    if (focused === composer) return
+    if (hasMeaningfulFocus && (
+      focused !== focusedAtSchedule || composer.closest('.ClawdChatRoot')?.contains(focused)
+    )) return
+    composer.focus()
+  })
+  return () => cancelAnimationFrame(frame)
+}

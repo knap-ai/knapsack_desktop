@@ -779,6 +779,7 @@ function Home({
             recordingActionPending={recordingActionPending}
             recordingActionFailed={recordingActionFailed}
             activeRecordingThreadId={recordingHandlers.activeRecordingThreadId}
+            activeCaptureId={recordingHandlers.activeCaptureId}
             recordingPaused={recordingHandlers.isPaused}
             onConnectCalendar={() => onConnectAccountClick([ConnectionKeys.GOOGLE_CALENDAR])}
             onMeetingSelect={() => {

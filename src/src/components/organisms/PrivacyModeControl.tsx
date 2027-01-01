@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 
 import PrivacySetup from 'src/pages/onboarding/PrivacySetup'
 import { initializePrivacyMode, privacyModeStatus, setPrivacyMode } from 'src/utils/privacyMode'
+import { switchPrivacyInferenceProvider } from 'src/utils/privacyProviderSelection'
 
 import { Dialog } from 'src/components/molecules/Dialog'
 
@@ -107,28 +108,10 @@ export default function PrivacyModeControl() {
         'zero-retention',
         provider === 'groq' ? groqConfirmed : undefined,
         false,
-        async () => {
-          const response = await fetch('http://127.0.0.1:8897/api/clawd/service/set-api-key', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              provider,
-              key: '',
-              model:
-                provider === 'knapsack'
-                  ? 'auto'
-                  : provider === 'trustedrouter'
-                    ? 'trustedrouter/zdr'
-                    : 'openai/gpt-oss-120b',
-            }),
-          })
-          const result = await response.json()
-          if (!response.ok || !result.success)
-            throw new Error('Connect this provider in AI Provider settings first, then return here.')
-          localStorage.setItem('moltbot_active_provider', provider)
-          window.dispatchEvent(new Event('provider-settings-changed'))
-          return provider
-        },
+        () => switchPrivacyInferenceProvider(
+          provider,
+          provider === 'knapsack' ? 'auto' : provider === 'trustedrouter' ? 'trustedrouter/zdr' : 'openai/gpt-oss-120b',
+        ),
       )
     } catch (e) {
       setError(String(e))
@@ -311,7 +294,8 @@ export default function PrivacyModeControl() {
               eligible features apply.
             </p>
           </nav>
-          {status.provider_selection && (
+          {busy && <p role="status" className="text-sm text-zinc-600">Connecting the selected AI provider…</p>}
+          {!busy && status.provider_selection && (
             <p role="status" className="text-sm text-zinc-600">
               AI provider:{' '}
               {status.provider_selection === 'ollama'
@@ -320,7 +304,7 @@ export default function PrivacyModeControl() {
               .
             </p>
           )}
-          {status.provider_selection === null && (
+          {!busy && status.provider_selection === null && (
             <p role="status" className="text-sm text-zinc-600">
               Privacy saved. Set up an eligible AI provider to continue.
             </p>

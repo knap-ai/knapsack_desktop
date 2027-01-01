@@ -15,6 +15,8 @@ export interface RecordingStatus {
   isStopping?: boolean
   transcriptionError?: string | null
   microphoneLevel?: number
+  captureId?: string | null
+  safetyWarningSeconds?: number | null
   threadId: number | null
   feedItemId: number | null
   success: true
@@ -58,9 +60,11 @@ export async function stopRecord(
   threadId: number,
   saveTranscript: boolean = false,
   eventId: number | undefined = undefined,
+  captureId?: string,
 ) {
   KNAnalytics.trackEvent('Stop recording API', {})
   const body = JSON.stringify({
+    capture_id: captureId,
     thread_id: threadId,
     save_transcript: saveTranscript,
     event_id: eventId,

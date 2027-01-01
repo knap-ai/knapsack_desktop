@@ -69,6 +69,31 @@ jobs:
           VITE_GOOGLE_CLIENT_ID: unused
         run: cargo test --manifest-path src-tauri/Cargo.toml --no-default-features workspaces::timeline::tests -- --test-threads=1
 
+      - name: Test rolling log storage and retention
+        working-directory: src
+        env:
+          VITE_KN_API_SERVER: http://127.0.0.1:8897
+          VITE_GOOGLE_CLIENT_ID: unused
+        run: cargo test --manifest-path src-tauri/Cargo.toml --no-default-features utils::log::tests -- --test-threads=1
+
+      - name: Test native broker account recovery and callback privacy
+        # Run native tests before installing the recursive OpenClaw runtime junction.
+        # Keep the resource tree small/acyclic for Tauri's build-time glob on Windows.
+        timeout-minutes: 30
+        working-directory: src
+        env:
+          VITE_KN_API_SERVER: http://127.0.0.1:8897
+          VITE_GOOGLE_CLIENT_ID: unused
+        run: |
+          cargo test --verbose --manifest-path src-tauri/Cargo.toml --no-default-features broker_refresh_tests -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --verbose --manifest-path src-tauri/Cargo.toml --no-default-features broker_restore_state_tests -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --verbose --manifest-path src-tauri/Cargo.toml --no-default-features private_route_log_tests -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --verbose --manifest-path src-tauri/Cargo.toml --no-default-features only_external_callback_routes_are_public -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Test Desktop-only recovered copy storage and boundaries
         working-directory: src
         run: npm run test:desktop-recovered-copy

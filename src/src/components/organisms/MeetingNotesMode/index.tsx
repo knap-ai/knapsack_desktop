@@ -60,7 +60,7 @@ import { startCalendarRecordingAction } from 'src/utils/calendarMeetingLink'
 import CalendarMeetingLink from 'src/components/molecules/CalendarMeetingLink'
 import { shouldSaveTranscript } from 'src/utils/settings'
 import { copyMeetingNotesForSlack } from 'src/utils/slackMeetingNotes'
-import { freshSlackSuggestion, SLACK_SUGGESTION_TTL, slackSuggestionScope, warmSlackSuggestion, type WarmSlackNotesSuggestion } from 'src/api/slackNotes'
+import { preloadSlackPicker, freshSlackSuggestion, SLACK_SUGGESTION_TTL, slackSuggestionScope, warmSlackSuggestion, type WarmSlackNotesSuggestion } from 'src/api/slackNotes'
 import SlackNotesShare from 'src/components/molecules/SlackNotesShare'
 import {
   INTERNAL_MEETING,
@@ -984,17 +984,18 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
     )
       const unlistenAutoStartRecordingPromise = listen(
         'stop_recording',
-        async (event: TauriEvent<{ threadId?: number | null }>) => {
-        if (event.payload?.threadId && event.payload.threadId !== thread.id) return
+        async (event: TauriEvent<{ threadId?: number | null; captureId?: string }>) => {
+        const captureId = event.payload?.captureId
+        if (!captureId || event.payload.threadId !== thread.id) return
 
         const statusDisable = await isRecordingStatus()
-        if (statusDisable && statusDisable.isRecording) {
-          setDisableIsRecording(statusDisable.threadId !== thread.id)
-        }
+        if (!statusDisable || !statusDisable.isRecording || statusDisable.threadId !== thread.id ||
+          statusDisable.captureId !== captureId || activeNotesThreadIdRef.current !== thread.id) return
+        setDisableIsRecording(false)
         // Do NOT update isRecording state here — stopRecording() manages it.
         // Setting it to false before calling handleStopRecording would cause
         // wasRecording to be false inside stopRecording, preventing note generation.
-        requestStopRecording('Automatic')
+        requestStopRecording('Automatic', captureId)
       },
     )
     // Listen for heartbeat insights during recording — always show inline, notify if proactive mode on
@@ -1318,7 +1319,7 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
     return Number.isSafeInteger(paramId) && paramId > 0 ? paramId : 0
   }
 
-  const handleStopRecording = async (type: string) => {
+  const handleStopRecording = async (type: string, captureId: string) => {
     const stopThreadId = thread.id
     const stopViewEpoch = notesViewEpoch.current
     const stopProfileRevision = getProfileRevision()
@@ -1332,6 +1333,7 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
     const saveTranscript = await shouldSaveTranscript()
 
     try {
+      assertStopViewCurrent()
       await recordingHandlers.stopRecording(
         () => {
           assertStopViewCurrent()
@@ -1358,6 +1360,7 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
               }
             }
           : undefined,
+        captureId,
       )
     } catch (err: any) {
       const msg: string = err?.message || ''
@@ -1382,12 +1385,21 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
   }
 
   const stopInFlightRef = useRef(false)
-  const requestStopRecording = async (type: string) => {
+  const requestStopRecording = async (type: string, expectedCaptureId?: string) => {
     if (stopInFlightRef.current) return
     stopInFlightRef.current = true
     setIsEndingMeeting(true)
     try {
-      await handleStopRecording(type)
+      // An automatic event is already bound to the native generation. Manual
+      // controls bind to the confirmed capture before awaiting save settings.
+      const captureId = expectedCaptureId || recordingHandlers.activeCaptureId
+      const status = await isRecordingStatus()
+      if (!captureId || !status || !status.isRecording || status.threadId !== thread.id ||
+        status.captureId !== captureId || activeNotesThreadIdRef.current !== thread.id) {
+        handleErrorContact('The active recording changed. Open it again before stopping.')
+        return
+      }
+      await handleStopRecording(type, captureId)
     } finally {
       stopInFlightRef.current = false
       setIsEndingMeeting(false)
@@ -1521,6 +1533,7 @@ const MeetingNotesMode: React.FC<MeetingNotesModeProps> = ({
     setWarmSlackDestination(undefined)
     window.addEventListener(PROFILE_CHANGED_EVENT, invalidate)
     if (eligibleSlackWarmup) {
+      if (userEmail) void preloadSlackPicker(userEmail).catch(() => { /* Picker can retry interactively. */ })
       void warmSlackSuggestion(thread.id, userEmail, meeting?.calendar_account_email).then(value => {
         if (!active || !freshSlackSuggestion(value, slackScope)) return
         setWarmSlackDestination(value)
