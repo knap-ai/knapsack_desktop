@@ -154,6 +154,7 @@ type DataSourcePermissionsScreenProps = {
   onChangeGooglePermissions: (key: string) => (e: ChangeEvent<HTMLInputElement>) => void
   onMicrosoftGrantClick: (index: number) => void
   onSkipClick?: (index: number) => void
+  onTrySampleClick: () => void
   isLoading: boolean
   error: string
 } & OnboardingScreenProps
@@ -167,6 +168,7 @@ const DataSourcePermissionsScreen = ({
   error,
   onMicrosoftGrantClick,
   onSkipClick,
+  onTrySampleClick,
 }: DataSourcePermissionsScreenProps) => {
   return (
     <OnboardingScreenContainer
@@ -179,23 +181,45 @@ const DataSourcePermissionsScreen = ({
         Step 1 of 2
       </div> */}
       <div className=" mt-2 text-center text-black text-4xl font-semibold font-Lora leading-10">
-        Let's connect <br /> your email and calendar
+        Start with a task
       </div>
-      <p className="mt-5 max-w-xl text-center text-zinc-600">Your synced emails and calendar events are stored on this device, not in a Knapsack server-side mailbox or calendar. Cloud AI can receive selected context; turn on Privacy Mode to keep inference local. You choose which accounts to connect.</p>
+      <p className="mt-5 max-w-xl text-center text-zinc-600">
+        Try Knapsack with a fictional project note before connecting personal accounts.
+        You'll choose your AI provider first.
+      </p>
       <OnboardingPrimaryButton
-        label="Connect with Google"
-        className="mt-14"
-        onClick={() => onGrantClick(index)}
+        label="Try with fictional sample data"
+        className="mt-8"
+        disabled={isLoading}
+        onClick={onTrySampleClick}
       />
+      <p className="mt-6 max-w-xl text-center text-sm text-zinc-600">
+        Or connect your email and calendar now. Synced messages and events are stored on this
+        device, not in a Knapsack server-side mailbox or calendar. Your privacy mode determines
+        allowed inference; cloud AI can receive selected context.
+      </p>
+      <button
+        type="button"
+        disabled={isLoading}
+        className="mt-4 w-80 min-h-[48px] rounded-full border border-zinc-300 bg-white px-5 py-2 text-sm font-semibold text-zinc-800 hover:bg-zinc-100 disabled:opacity-50"
+        onClick={() => onGrantClick(index)}
+      >
+        Connect with Google
+      </button>
       {error && <OnboardingError>{error}</OnboardingError>}
       {isLoading && <LoadingIcon className="w-6 h-6 mt-4 ml-6" />}
-      <OnboardingPrimaryButton
-        label="Connect with Microsoft"
-        className="mt-4"
+      <button
+        type="button"
+        disabled={isLoading}
+        className="mt-3 w-80 min-h-[48px] rounded-full border border-zinc-300 bg-white px-5 py-2 text-sm font-semibold text-zinc-800 hover:bg-zinc-100 disabled:opacity-50"
         onClick={() => onMicrosoftGrantClick(index)}
-      />
+      >
+        Connect with Microsoft
+      </button>
       {onSkipClick && (
         <button
+          type="button"
+          disabled={isLoading}
           className="mt-6 text-zinc-500 text-sm font-medium font-InterTight underline leading-tight cursor-pointer hover:text-zinc-700"
           onClick={() => onSkipClick(index)}
         >
@@ -365,6 +389,7 @@ type OnboardingTemplateProps = {
   onLocalSkipClick: (index: number) => void
   onGoogleGrantClick: (index: number) => void
   onGoogleSkipClick?: (index: number) => void
+  onTrySampleClick: () => void
   // onNotificationSkipClick: (index: number) => void
   onMessageScreenContinueClick: (index: number) => void
   onMessageScreenHowClick: () => void
@@ -396,6 +421,7 @@ export const OnboardingTemplate = ({
   onWelcomeScreenContinueClick,
   onGoogleGrantClick,
   onGoogleSkipClick,
+  onTrySampleClick,
   googlePermissions,
   onChangeGooglePermissions,
   acceptedTerms,
@@ -451,6 +477,7 @@ export const OnboardingTemplate = ({
           onChangeGooglePermissions={onChangeGooglePermissions}
           onGrantClick={onGoogleGrantClick}
           onSkipClick={onGoogleSkipClick}
+          onTrySampleClick={onTrySampleClick}
           onMicrosoftGrantClick={onMicrosoftGrantClick}
           isLoading={isLoading}
           error={error}

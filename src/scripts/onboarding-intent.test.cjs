@@ -197,3 +197,115 @@ test('paid starter opens the no-key Knapsack provider path first', async () => {
   assert.match(source, /Connect your Knapsack account to run your first analysis — no API key needed/)
   assert.match(source, /onboarding_paid_provider_prompt_viewed/)
 })
+
+async function loadFirstValueStarter() {
+  const source = await fs.readFile(new URL('../src/utils/firstValueStarter.ts', `file://${__filename}`), 'utf8')
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText
+  const exports = {}
+  vm.runInNewContext(compiled, { exports, URLSearchParams })
+  return exports
+}
+
+test('sample-first takes the existing inference setup to home without optional integrations', async () => {
+  const api = await loadFirstValueStarter()
+  assert.equal(api.firstValueDestination(false, true), '/home?onboarding=sample')
+  assert.equal(api.isFirstValueSampleRoute('?onboarding=sample'), true)
+  assert.equal(api.firstValueDestination(false, false), null)
+  assert.equal(api.firstValueDestination(true, true), '/home?onboarding=paid-role')
+  assert.equal(api.isFirstValueSampleRoute('?onboarding=paid-role'), false)
+})
+
+test('sample-first never auto-dispatches even with other onboarding context', async () => {
+  const api = await loadFirstValueStarter()
+  const input = { sampleFirst: true, paidStarter: true, teamIntro: true, nativeEmailConnected: true, assistMode: true }
+  assert.equal(api.shouldAutoStartFirstChat(input), false)
+  assert.equal(api.shouldAutoStartFirstChat({ ...input, sampleFirst: false }), true)
+  assert.equal(api.shouldAutoStartFirstChat({ ...input, sampleFirst: false, paidStarter: false, teamIntro: false, nativeEmailConnected: false }), false)
+  assert.equal(api.shouldAutoStartFirstChat({ ...input, sampleFirst: false, paidStarter: false, nativeEmailConnected: false }), true)
+  assert.equal(api.shouldAutoStartFirstChat({ ...input, sampleFirst: false, paidStarter: false, assistMode: false }), false)
+})
+
+test('sample action is fictional and wired to normal chat with no connector prefetch', async () => {
+  const api = await loadFirstValueStarter()
+  assert.match(api.FIRST_VALUE_SAMPLE_PROMPT, /fictional project note/)
+  assert.match(api.FIRST_VALUE_SAMPLE_PROMPT, /do not use tools/)
+  const read = path => fs.readFile(new URL(path, `file://${__filename}`), 'utf8')
+  const [template, onboarding, home, chat] = await Promise.all([
+    read('../src/pages/onboarding/template.tsx'),
+    read('../src/pages/onboarding/index.tsx'),
+    read('../src/components/templates/Home/Home.tsx'),
+    read('../src/components/organisms/ClawdChat/index.tsx'),
+  ])
+  assert.match(template, /onClick=\{onTrySampleClick\}/)
+  assert.match(template, /Try with fictional sample data/)
+  assert.match(onboarding, /onTrySampleClick=\{onTrySampleClick\}/)
+  assert.match(onboarding, /firstValueDestination\(/)
+  assert.match(home, /sampleFirst=\{mountedChatId === 'main' && sampleFirst\}/)
+  assert.match(chat, /label: 'Turn sample notes into action items', prompt: FIRST_VALUE_SAMPLE_PROMPT/)
+  assert.match(chat, /shouldAutoStartFirstChat\(\{/)
+  assert.match(chat, /if \(!isFirstValueSample && !isSmartPrompt/)
+  assert.match(chat, /isFirstValueSample \? \[\] : linkedDriveUrls/)
+  assert.match(chat, /!gatewayErrorReply && !isFirstValueSample/)
+  assert.match(chat, /out.ok === true && !isFirstValueSample/)
+  assert.match(chat, /!isFirstValueSample && !sharedScopeRef.current && !inferenceSession/)
+  assert.match(chat, /inferenceSession \|\| isFirstValueSample \? \[\]/)
+})
+
+test('rendered onboarding actions select the sample explicitly and leave account handlers independent', async () => {
+  const source = await fs.readFile(new URL('../src/pages/onboarding/template.tsx', `file://${__filename}`), 'utf8')
+  const component = source.slice(source.indexOf('const DataSourcePermissionsScreen ='), source.indexOf('// type NotificationPermissionScreenProps'))
+  const output = ts.transpileModule(component + '\nexports.Screen = DataSourcePermissionsScreen', {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2020 },
+  }).outputText
+  const React = require('react')
+  const { JSDOM } = require('jsdom')
+  const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost' })
+  const globals = { window: global.window, document: global.document, IS_REACT_ACT_ENVIRONMENT: global.IS_REACT_ACT_ENVIRONMENT }
+  global.window = dom.window
+  global.document = dom.window.document
+  global.IS_REACT_ACT_ENVIRONMENT = true
+  const { createRoot } = require('react-dom/client')
+  const root = createRoot(document.getElementById('root'))
+  const exports = {}
+  vm.runInNewContext(output, {
+    React, exports,
+    OnboardingScreenContainer: props => React.createElement('section', null, props.children),
+    OnboardingPrimaryButton: props => React.createElement('button', { onClick: props.onClick, disabled: props.disabled }, props.label),
+    OnboardingError: props => React.createElement('p', null, props.children),
+    LoadingIcon: () => React.createElement('span', null, 'Loading'),
+  })
+  let tries = 0, google = 0, microsoft = 0, skipped = 0
+  const props = {
+    index: 2, currentSlideInScreen: 2, isLoading: false, error: '',
+    onTrySampleClick: () => tries++,
+    onGrantClick: () => google++,
+    onMicrosoftGrantClick: () => microsoft++,
+    onSkipClick: () => skipped++,
+    googlePermissions: {}, onChangeGooglePermissions: () => {},
+  }
+  const act = React.act || require('react-dom/test-utils').act
+  const button = label => [...document.querySelectorAll('button')].find(el => el.textContent.trim() === label)
+  try {
+    await act(async () => root.render(React.createElement(exports.Screen, props)))
+    assert.equal(document.querySelector('button').textContent, 'Try with fictional sample data')
+    await act(async () => button('Try with fictional sample data').click())
+    assert.deepEqual([tries, google, microsoft, skipped], [1, 0, 0, 0])
+    await act(async () => button('Connect with Google').click())
+    await act(async () => button('Connect with Microsoft').click())
+    await act(async () => button('Skip for now').click())
+    assert.deepEqual([tries, google, microsoft, skipped], [1, 1, 1, 1])
+    await act(async () => root.render(React.createElement(exports.Screen, { ...props, isLoading: true })))
+    assert.equal(button('Try with fictional sample data').disabled, true)
+    await act(async () => button('Try with fictional sample data').click())
+    assert.equal(tries, 1)
+  } finally {
+    await act(async () => root.unmount())
+    dom.window.close()
+    for (const [k, v] of Object.entries(globals)) {
+      if (v === undefined) delete global[k]
+      else global[k] = v
+    }
+  }
+})
