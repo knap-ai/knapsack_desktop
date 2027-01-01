@@ -9,6 +9,8 @@ import 'prismjs/themes/prism-tomorrow.css'
 import './Home.scss'
 
 import { ReactElement, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useLocation } from 'react-router-dom'
+import { isFirstValueSampleRoute } from 'src/utils/firstValueStarter'
 
 import {
   getPrimaryScout,
@@ -110,6 +112,7 @@ function Home({
   isAnyRecording,
   refreshEmailAutopilot,
 }: HomeProps) {
+  const sampleFirst = isFirstValueSampleRoute(useLocation().search)
   const [fullRelease, setFullRelease] = useState<boolean | null>(null)
   const [currentTab, setCurrentTab] = useState<TabChoices>(TabChoices.Openclaw)
   const [useLocalLLM, setUseLocalLLM] = useState<boolean>(false)
@@ -1003,6 +1006,7 @@ Stay within your role: ${mountedChatAgent.personality}. Your chat history is pri
                             }
                             openProviderPanel={isActiveChat ? openProviderPanelTrigger : 0}
                             chatId={mountedChatId}
+                            sampleFirst={mountedChatId === 'main' && sampleFirst}
                             sessionId={
                               mountedGroup
                                 ? `ui-group-${mountedGroup.id}`

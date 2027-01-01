@@ -1,3 +1,4 @@
+import { FIRST_VALUE_SAMPLE_PROMPT, shouldAutoStartFirstChat } from 'src/utils/firstValueStarter'
 import { selectedDeveloperChatRepo } from 'src/utils/developerChatRepo'
 import { scheduleForegroundComposerFocus, useAssistantControls } from './useAssistantControls'
 import ChatSelectionActions from './ChatSelectionActions'
@@ -2024,6 +2025,8 @@ interface ClawdChatProps {
   onAssistantMessage?: (chatId: string) => void
   onOpenBrowser?: () => void
   nativeEmailConnected?: boolean
+  /** Explicit sample-first onboarding route; only applied to the main chat. */
+  sampleFirst?: boolean
   nativeConnections?: Record<string, Connection>
   /** When set to a truthy value, opens the AI provider sidebar. Increment to re-trigger. */
   openProviderPanel?: number
@@ -2060,7 +2063,7 @@ interface ClawdChatProps {
   }>
 }
 
-export default function ClawdChat({ belowHeader, onNotesEditRequest, active = true, foregroundActive, showActivityPanel: externalActivityPanel, onToggleActivity, onCloseActivity, userEmail, userName, onBusyChange, onInferenceReadyChange, onProviderPanelOpenChange, onAssistantMessage, onOpenBrowser, nativeEmailConnected = false, nativeConnections = {}, openProviderPanel, initialInput, initialInputKey, submitRequest, onSubmitRequestAccepted, setupTask, contextPrefix, compact = false, title = 'Knapsack Chat', chatId = 'main', sessionId = 'ui', browserProfile = 'openclaw', scheduledAgentId, agentName, agentPersonality, agentSuggestedPrompts, agentTeamMembers }: ClawdChatProps = {}) {
+export default function ClawdChat({ belowHeader, onNotesEditRequest, active = true, foregroundActive, showActivityPanel: externalActivityPanel, onToggleActivity, onCloseActivity, userEmail, userName, onBusyChange, onInferenceReadyChange, onProviderPanelOpenChange, onAssistantMessage, onOpenBrowser, nativeEmailConnected = false, nativeConnections = {}, sampleFirst = false, openProviderPanel, initialInput, initialInputKey, submitRequest, onSubmitRequestAccepted, setupTask, contextPrefix, compact = false, title = 'Knapsack Chat', chatId = 'main', sessionId = 'ui', browserProfile = 'openclaw', scheduledAgentId, agentName, agentPersonality, agentSuggestedPrompts, agentTeamMembers }: ClawdChatProps = {}) {
   const ownsForeground = active && (foregroundActive ?? true)
   const chatMountedRef = useRef(true)
   const activeRef = useRef(active)
@@ -2532,12 +2535,29 @@ export default function ClawdChat({ belowHeader, onNotesEditRequest, active = tr
     [chatId],
   )
   const paidStarterData = useMemo(
-    () => (chatId === 'main' ? getSavedPaidStarter() : null),
-    [chatId],
+    () => (chatId === 'main' && !sampleFirst ? getSavedPaidStarter() : null),
+    [chatId, sampleFirst],
   )
 
   const welcomeMessages = useMemo(
     () => {
+      if (chatId === 'main' && sampleFirst) {
+        return [
+          {
+            id: 'welcome-1',
+            role: 'assistant' as Role,
+            text: 'Try a real AI response using a fictional project note. No email, calendar, or file connection is needed for this exercise.',
+            ts: Date.now(),
+          },
+          {
+            id: 'welcome-2',
+            role: 'assistant' as Role,
+            text: 'Run the sample below, or type your own task. You can connect an account later in Settings when a task needs it.',
+            ts: Date.now() + 1,
+            promptActions: [{ label: 'Turn sample notes into action items', prompt: FIRST_VALUE_SAMPLE_PROMPT }],
+          },
+        ]
+      }
       if (paidStarterData) {
         return [
           {
@@ -2622,16 +2642,20 @@ export default function ClawdChat({ belowHeader, onNotesEditRequest, active = tr
       {
         id: 'welcome-2',
         role: 'assistant' as Role,
-        text: "I have access to your connected email and calendar. Let me check what you should focus on today — or pick an option below.",
+        text: nativeEmailConnected
+          ? 'I can review your connected email and calendar, or you can choose a task below.'
+          : 'Try a task below. Connect email or calendar later when you need it.',
         ts: Date.now() + 1,
         promptActions: [
-          { label: 'Check my email & calendar to get started', prompt: SMART_PROMPT },
+          ...(nativeEmailConnected
+            ? [{ label: 'Check my email & calendar to get started', prompt: SMART_PROMPT }]
+            : [{ label: 'Turn sample notes into action items', prompt: FIRST_VALUE_SAMPLE_PROMPT }]),
           { label: 'Check the latest AI news', prompt: NO_AUTH_PROMPT },
           { label: 'Build a website about me', prompt: BUILD_WEBSITE_PROMPT },
         ],
       },
     ]},
-    [agentName, agentPersonality, agentSuggestedPrompts, onboardingAgentsData, paidStarterData],
+    [agentName, agentPersonality, agentSuggestedPrompts, onboardingAgentsData, paidStarterData, sampleFirst, chatId, nativeEmailConnected],
   )
 
   const checkAndPromptForKey = useCallback(async (isCurrent: () => boolean = () => chatMountedRef.current) => {
@@ -5039,7 +5063,13 @@ export default function ClawdChat({ belowHeader, onNotesEditRequest, active = tr
       !busy &&
       !advancedMode &&
       !developerMode &&
-      (paidStarterData || autonomyMode === 'assist') &&
+      shouldAutoStartFirstChat({
+        sampleFirst,
+        paidStarter: Boolean(paidStarterData),
+        teamIntro: Boolean(onboardingAgentsData),
+        nativeEmailConnected,
+        assistMode: autonomyMode === 'assist',
+      }) &&
       (paidStarterIsUntouched || ordinaryWelcomeIsUntouched)
     ) {
       // Short delay to let the UI settle after initialization
@@ -5067,7 +5097,7 @@ export default function ClawdChat({ belowHeader, onNotesEditRequest, active = tr
       }, 800)
       return () => clearTimeout(timer)
     }
-  }, [chatId, hasCompletedOnboarding, paidStarterData, health?.gateway_ok, busy, advancedMode, developerMode, autonomyMode, msgs])
+  }, [chatId, hasCompletedOnboarding, paidStarterData, health?.gateway_ok, busy, advancedMode, developerMode, autonomyMode, msgs, sampleFirst, onboardingAgentsData, nativeEmailConnected])
 
   const enableAssistant = async (enabled: boolean) => {
     setBusy(true)
@@ -5875,6 +5905,7 @@ export default function ClawdChat({ belowHeader, onNotesEditRequest, active = tr
         const isSmartPrompt = text === SMART_PROMPT
         const isBuildWebsitePrompt = text === BUILD_WEBSITE_PROMPT
         let actualText = text
+        const isFirstValueSample = text === FIRST_VALUE_SAMPLE_PROMPT
         const nativeRequest = nativeContextRequest(text, msgs)
         const meetingPrep = isReadOnlyMeetingPrep(visibleText)
         let usedNativeEmailCalendarContext = false
@@ -5903,7 +5934,7 @@ export default function ClawdChat({ belowHeader, onNotesEditRequest, active = tr
           }
         }
 
-        if (!isSmartPrompt && shouldPrefetchNativeEmailCalendarContext(nativeRequest)) {
+        if (!isFirstValueSample && !isSmartPrompt && shouldPrefetchNativeEmailCalendarContext(nativeRequest)) {
           try {
             const context = await fetchEmailCalendarContext(nativeEmailConnected, nativeRequest, nativeConnections)
             if (context.text) {
@@ -5922,7 +5953,7 @@ ${context.text}`
 
         if (meetingPrep) actualText = `${actualText}\n\n${MEETING_PREP_EXECUTION_GUIDANCE}`
 
-        const driveUrls = linkedDriveUrls(text, msgs)
+        const driveUrls = isFirstValueSample ? [] : linkedDriveUrls(text, msgs)
         if (driveUrls.length) {
           const driveController = new AbortController()
           const cancelDrive = () => driveController.abort()
@@ -6041,7 +6072,7 @@ ${actualText}`
           developerMode: developerModeAtSend, // When true, enables Sentry scanning, error log analysis, and auto-PR creation
           userEmail: userEmail || '', // For direct email sending via send_email tool
           userName: userName || '', // Sender display name for emails
-          memoryNotes: inferenceSession ? [] : trimMemoryNotes(getAgentMemory(`knapsack-chat:${chatId}`)),
+          memoryNotes: inferenceSession || isFirstValueSample ? [] : trimMemoryNotes(getAgentMemory(`knapsack-chat:${chatId}`)),
         }
 
         // Add attachments if present
@@ -6209,7 +6240,8 @@ ${actualText}`
                   !gatewayErrorReply,
                   providerAtSend,
                 )
-                if (!gatewayErrorReply) {
+                // A fictional demo is not a real activation or private-data milestone.
+                if (!gatewayErrorReply && !isFirstValueSample) {
                   void trackPaidActivation('agent_chat')
                   void trackPrivacyUsageMilestones(
                     'agent_chat',
@@ -6299,7 +6331,7 @@ ${actualText}`
             if (executionEpoch !== sharedChatEpoch.current || controller.signal.aborted) throw new DOMException('Conversation changed', 'AbortError')
             if (out.reply) {
               void pushAssistant(out.reply, out.model, out.ok !== false, providerAtSend)
-              if (out.ok === true) {
+              if (out.ok === true && !isFirstValueSample) {
                 void trackPaidActivation('direct_chat')
                 void trackPrivacyUsageMilestones(
                   'direct_chat',
@@ -6315,7 +6347,7 @@ ${actualText}`
                 )
               }
               // Persist a summary so future sessions have cross-session context.
-              if (!sharedScopeRef.current && !inferenceSession) saveAgentMemory(`knapsack-chat:${chatId}`, out.reply)
+              if (!isFirstValueSample && !sharedScopeRef.current && !inferenceSession) saveAgentMemory(`knapsack-chat:${chatId}`, out.reply)
             } else {
               pushAssistant(
                 appendSupportDiagnosticsAction(

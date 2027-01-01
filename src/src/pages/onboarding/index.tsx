@@ -43,6 +43,7 @@ import {
 import { AgentSelection } from './AgentPickerScreen'
 import { AgentTelegramEntry } from './TelegramAccountsScreen'
 import { OnboardingTemplate } from './template'
+import { firstValueDestination } from 'src/utils/firstValueStarter'
 
 export const KN_ONBOARDING_URL_PARAM = 'onboarding'
 export const KN_LOCAL_STORAGE_KEY_HAS_ONBOARDED: string = 'kn_has_onboarded'
@@ -78,6 +79,7 @@ export const Onboarding = ({ updateProfile }: OnboardingProps) => {
   const [microsoftListenerTransitionIndex, setMicrosoftListenerTransitionIndex] = useState<
     number | undefined
   >()
+  const [sampleFirst, setSampleFirst] = useState(false)
   const [connectedProvider, setConnectedProvider] = useState<'google' | 'microsoft' | null>(null)
   const [userEmail, setUserEmail] = useState<string | null>(null)
   const [showGoogleRequiredMessage, setShowGoogleRequiredMessage] = useState<boolean>(false)
@@ -308,6 +310,7 @@ export const Onboarding = ({ updateProfile }: OnboardingProps) => {
   }
 
   const onClickGrantGooglePermission = (index: number) => {
+    setSampleFirst(false)
     if (!showGoogleRequiredMessage && Object.values(googlePermissions).includes(false)) {
       setShowGoogleRequiredMessage(true)
       return
@@ -327,6 +330,7 @@ export const Onboarding = ({ updateProfile }: OnboardingProps) => {
   }
 
   const onMicrosoftGrantClick = (index: number) => {
+    setSampleFirst(false)
     let scopes: string[] = []
     const scopeKeys: string[] = []
     for (const [key, microsotPermission] of Object.entries(microsoftPermissions)) {
@@ -340,7 +344,16 @@ export const Onboarding = ({ updateProfile }: OnboardingProps) => {
   }
 
   const onGoogleSkipClick = (_index: number) => {
+    setSampleFirst(false)
     KNAnalytics.trackEvent('Onboarding - Skipped Google Sign In', {})
+    transitionToExtensionScreen()
+  }
+
+  const onTrySampleClick = () => {
+    // Do not wait on a previously opened optional OAuth screen.
+    setGoogleListenerTransitionIndex(undefined)
+    setMicrosoftListenerTransitionIndex(undefined)
+    setSampleFirst(true)
     transitionToExtensionScreen()
   }
 
@@ -531,6 +544,7 @@ export const Onboarding = ({ updateProfile }: OnboardingProps) => {
       onLocalSkipClick={onSkipLocalFilePermission}
       onGoogleGrantClick={onClickGrantGooglePermission}
       onGoogleSkipClick={onGoogleSkipClick}
+      onTrySampleClick={onTrySampleClick}
       onMessageScreenContinueClick={onMessageScreenContinueClick}
       onMessageScreenHowClick={onMessageScreenHowClick}
       onChangeGooglePermissions={onChangeGooglePermissions}
@@ -539,8 +553,12 @@ export const Onboarding = ({ updateProfile }: OnboardingProps) => {
       isLoading={isLoading}
       error={error}
       onInferenceContinue={() => {
-        if (getPaidStarter(onboardingIntent ?? getOnboardingIntent())) {
-          void setHasOnboarded(true).then(() => navigate('/home?onboarding=paid-role'))
+        const destination = firstValueDestination(
+          Boolean(getPaidStarter(onboardingIntent ?? getOnboardingIntent())),
+          sampleFirst,
+        )
+        if (destination) {
+          void setHasOnboarded(true).then(() => navigate(destination))
         } else transitionToNextScreen(3)
       }}
       onInferenceBack={() => { setCurrentSlideOutScreen(undefined); setCurrentSlideInScreen(getPaidStarter(onboardingIntent ?? getOnboardingIntent()) ? 1 : 2) }}
